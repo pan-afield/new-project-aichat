@@ -1,0 +1,17 @@
+node_modules
+.pnpm-store
+.turbo
+
+.next
+dist
+coverage
+
+.env
+.env.local
+.env.*.local
+!.env.example
+
+*.log
+.DS_Store
+apps/web/next-env.d.ts
+packages/database/src/generated

@@ -1,16 +1,20 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Post,
   Res,
+  UseGuards,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { ConfigService } from '@nestjs/config';
 import { RegisterDto } from './dto/register.dto';
 import type { Response } from 'express';
 import { LoginDto } from './dto/login.dto';
+import { type AuthenticatedUser, JwtAuthGuard } from './jwt-auth.guard';
+import { CurrentUser } from './current-user.decorator';
 
 @Controller('auth')
 export class AuthController {
@@ -55,6 +59,12 @@ export class AuthController {
       secure: this.configService.get<string>('NODE_ENV') === 'production',
       path: '/',
     });
+    return { user };
+  }
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard) //implements CanActivate 不是语法上的绝对要求，但 canActivate() 契约是必需的
+  me(@CurrentUser() user: AuthenticatedUser) {
     return { user };
   }
 }

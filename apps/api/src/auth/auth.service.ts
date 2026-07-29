@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   UnauthorizedException,
@@ -8,6 +9,7 @@ import { RegisterDto } from './dto/register.dto';
 import { hash, verify } from 'argon2';
 import { JwtService } from '@nestjs/jwt';
 import { LoginDto } from './dto/login.dto';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 
 function isUniqueConstraintError(error: unknown) {
   return (
@@ -112,5 +114,44 @@ export class AuthService {
       accessToken,
       user: safeUser,
     };
+  }
+
+  async updateProfile(userId: string, dto: UpdateProfileDto) {
+    if (typeof dto.email !== 'string' && typeof dto.name !== 'string') {
+      throw new BadRequestException('At least one profile field is required.');
+    }
+
+    const data: {
+      email?: string;
+      name?: string;
+    } = {};
+
+    if (typeof dto.email === 'string') {
+      data.email = dto.email.trim().toLowerCase();
+    }
+    if (typeof dto.name === 'string') {
+      data.name = dto.name.trim();
+    }
+
+    try {
+      return await this.prisma.user.update({
+        where: {
+          id: userId,
+        },
+        data,
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException('Email is already registered.');
+      }
+      throw error;
+    }
   }
 }

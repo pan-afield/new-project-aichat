@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   Res,
   UseGuards,
@@ -15,6 +16,7 @@ import type { Response } from 'express';
 import { LoginDto } from './dto/login.dto';
 import { type AuthenticatedUser, JwtAuthGuard } from './jwt-auth.guard';
 import { CurrentUser } from './current-user.decorator';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 
 @Controller('auth')
 export class AuthController {
@@ -65,6 +67,17 @@ export class AuthController {
   @Get('me')
   @UseGuards(JwtAuthGuard) //implements CanActivate 不是语法上的绝对要求，但 canActivate() 契约是必需的
   me(@CurrentUser() user: AuthenticatedUser) {
+    return { user };
+  }
+
+  @Patch('me')
+  @UseGuards(JwtAuthGuard)
+  async patchMe(
+    @CurrentUser() currentUser: AuthenticatedUser,
+    @Body() dto: UpdateProfileDto,
+  ) {
+    const user = await this.authService.updateProfile(currentUser.id, dto);
+
     return { user };
   }
 }

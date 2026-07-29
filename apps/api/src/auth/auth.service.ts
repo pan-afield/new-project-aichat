@@ -1,8 +1,13 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
-import { hash } from 'argon2';
+import { hash, verify } from 'argon2';
 import { JwtService } from '@nestjs/jwt';
+import { LoginDto } from './dto/login.dto';
 
 function isUniqueConstraintError(error: unknown) {
   return (
@@ -70,5 +75,42 @@ export class AuthService {
 
       throw error;
     }
+  }
+
+  async login(dto: LoginDto) {
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        passwordHash: true,
+        authVersion: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException('Invalid email or password.');
+    }
+    const { authVersion, passwordHash, ...safeUser } = user;
+
+    const passwordIsValid = await verify(passwordHash, dto.password);
+
+    if (!passwordIsValid) {
+      throw new UnauthorizedException('Invalid email or password.');
+    }
+
+    const accessToken = await this.jwtService.signAsync({
+      sub: user.id,
+      authVersion,
+    });
+
+    return {
+      accessToken,
+      user: safeUser,
+    };
   }
 }

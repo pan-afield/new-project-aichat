@@ -7,10 +7,11 @@ import {
   type JwtModuleOptions,
   type JwtSignOptions,
 } from '@nestjs/jwt';
+import { JwtAuthGuard } from './jwt-auth.guard';
 
 @Module({
   controllers: [AuthController],
-  providers: [AuthService],
+  providers: [AuthService, JwtAuthGuard],
   imports: [
     ConfigModule,
     JwtModule.registerAsync({
@@ -26,5 +27,6 @@ import {
       }),
     }),
   ],
+  exports: [JwtAuthGuard],
 })
 export class AuthModule {}

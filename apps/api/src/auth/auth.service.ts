@@ -1,0 +1,74 @@
+import { ConflictException, Injectable } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
+import { RegisterDto } from './dto/register.dto';
+import { hash } from 'argon2';
+import { JwtService } from '@nestjs/jwt';
+
+function isUniqueConstraintError(error: unknown) {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'P2002'
+  );
+}
+
+@Injectable()
+export class AuthService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwtService: JwtService,
+  ) {}
+
+  async register(dto: RegisterDto) {
+    try {
+      //避免 User@example.com 和 user@example.com 被当成两个账号。
+      const email = dto.email.trim().toLowerCase();
+      //根据唯一邮箱查询用户，只读取 id
+      const existingUser = await this.prisma.user.findUnique({
+        where: { email },
+        select: { id: true },
+      });
+      //查到用户时返回 HTTP 409：
+      if (existingUser) {
+        throw new ConflictException('Email is already registered.');
+      }
+
+      const passwordHash = await hash(dto.password);
+      const user = await this.prisma.user.create({
+        data: {
+          email,
+          passwordHash,
+          name: dto.name,
+        },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          authVersion: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+
+      const { authVersion, ...safeUser } = user;
+
+      //JWT payload 只是经过编码，不是加密内容，因此不要放密码、密码哈希等敏感数据。
+      const accessToken = await this.jwtService.signAsync({
+        sub: safeUser.id,
+        authVersion: authVersion,
+      });
+
+      return {
+        user: safeUser,
+        accessToken,
+      };
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException('Email is already registered.');
+      }
+
+      throw error;
+    }
+  }
+}

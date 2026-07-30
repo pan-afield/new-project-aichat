@@ -10,6 +10,8 @@ import { hash, verify } from 'argon2';
 import { JwtService } from '@nestjs/jwt';
 import { LoginDto } from './dto/login.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
+import { DeleteAccountDto } from './dto/delete-account.dto';
 
 function isUniqueConstraintError(error: unknown) {
   return (
@@ -30,7 +32,7 @@ export class AuthService {
   async register(dto: RegisterDto) {
     try {
       //避免 User@example.com 和 user@example.com 被当成两个账号。
-      const email = dto.email.trim().toLowerCase();
+      const email = this.normalizeEmail(dto.email);
       //根据唯一邮箱查询用户，只读取 id
       const existingUser = await this.prisma.user.findUnique({
         where: { email },
@@ -61,10 +63,7 @@ export class AuthService {
       const { authVersion, ...safeUser } = user;
 
       //JWT payload 只是经过编码，不是加密内容，因此不要放密码、密码哈希等敏感数据。
-      const accessToken = await this.jwtService.signAsync({
-        sub: safeUser.id,
-        authVersion: authVersion,
-      });
+      const accessToken = await this.signAccessToken(user.id, authVersion);
 
       return {
         user: safeUser,
@@ -80,7 +79,7 @@ export class AuthService {
   }
 
   async login(dto: LoginDto) {
-    const email = dto.email.trim().toLowerCase();
+    const email = this.normalizeEmail(dto.email);
     const user = await this.prisma.user.findUnique({
       where: { email },
       select: {
@@ -105,10 +104,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password.');
     }
 
-    const accessToken = await this.jwtService.signAsync({
-      sub: user.id,
-      authVersion,
-    });
+    const accessToken = await this.signAccessToken(user.id, authVersion);
 
     return {
       accessToken,
@@ -127,7 +123,7 @@ export class AuthService {
     } = {};
 
     if (typeof dto.email === 'string') {
-      data.email = dto.email.trim().toLowerCase();
+      data.email = this.normalizeEmail(dto.email);
     }
     if (typeof dto.name === 'string') {
       data.name = dto.name.trim();
@@ -153,5 +149,105 @@ export class AuthService {
       }
       throw error;
     }
+  }
+
+  async changePassword(userId: string, dto: ChangePasswordDto) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        passwordHash: true,
+      },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException(
+        'Authentication token is no longer valid.',
+      );
+    }
+
+    const valid = await verify(user.passwordHash, dto.currentPassword);
+
+    if (!valid) {
+      throw new UnauthorizedException('Current password is incorrect.');
+    }
+
+    if (dto.newPassword === dto.currentPassword) {
+      throw new BadRequestException(
+        'New password must be different from current password.',
+      );
+    }
+
+    const passwordHash = await hash(dto.newPassword);
+
+    const newUser = await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        passwordHash,
+        authVersion: {
+          increment: 1,
+        },
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        updatedAt: true,
+        createdAt: true,
+        authVersion: true,
+      },
+    });
+
+    const { authVersion, ...safeUser } = newUser;
+
+    const accessToken = await this.signAccessToken(safeUser.id, authVersion);
+
+    return {
+      user: safeUser,
+      accessToken,
+    };
+  }
+
+  async deleteAccount(userId: string, dto: DeleteAccountDto) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        passwordHash: true,
+      },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException(
+        'Authentication token is no longer valid.',
+      );
+    }
+
+    const valid = await verify(user.passwordHash, dto.currentPassword);
+
+    if (!valid) {
+      throw new UnauthorizedException('Current password is incorrect.');
+    }
+
+    await this.prisma.user.delete({
+      where: {
+        id: userId,
+      },
+      select: {
+        id: true,
+      },
+    });
+  }
+
+  private normalizeEmail(email: string): string {
+    return email.trim().toLowerCase();
+  }
+
+  private signAccessToken(
+    userId: string,
+    authVersion: number,
+  ): Promise<string> {
+    return this.jwtService.signAsync({
+      sub: userId,
+      authVersion,
+    });
   }
 }

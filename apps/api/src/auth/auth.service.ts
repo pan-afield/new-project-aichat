@@ -152,24 +152,7 @@ export class AuthService {
   }
 
   async changePassword(userId: string, dto: ChangePasswordDto) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        passwordHash: true,
-      },
-    });
-
-    if (!user) {
-      throw new UnauthorizedException(
-        'Authentication token is no longer valid.',
-      );
-    }
-
-    const valid = await verify(user.passwordHash, dto.currentPassword);
-
-    if (!valid) {
-      throw new UnauthorizedException('Current password is incorrect.');
-    }
+    await this.verifyCurrentPassword(userId, dto.currentPassword);
 
     if (dto.newPassword === dto.currentPassword) {
       throw new BadRequestException(
@@ -208,24 +191,7 @@ export class AuthService {
   }
 
   async deleteAccount(userId: string, dto: DeleteAccountDto) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        passwordHash: true,
-      },
-    });
-
-    if (!user) {
-      throw new UnauthorizedException(
-        'Authentication token is no longer valid.',
-      );
-    }
-
-    const valid = await verify(user.passwordHash, dto.currentPassword);
-
-    if (!valid) {
-      throw new UnauthorizedException('Current password is incorrect.');
-    }
+    await this.verifyCurrentPassword(userId, dto.currentPassword);
 
     await this.prisma.user.delete({
       where: {
@@ -249,5 +215,29 @@ export class AuthService {
       sub: userId,
       authVersion,
     });
+  }
+
+  private async verifyCurrentPassword(
+    userId: string,
+    currentPassword: string,
+  ): Promise<void> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        passwordHash: true,
+      },
+    });
+
+    if (!user) {
+      throw new UnauthorizedException(
+        'Authentication token is no longer valid.',
+      );
+    }
+
+    const valid = await verify(user.passwordHash, currentPassword);
+
+    if (!valid) {
+      throw new UnauthorizedException('Current password is incorrect.');
+    }
   }
 }

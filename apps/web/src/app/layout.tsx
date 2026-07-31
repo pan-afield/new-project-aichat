@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
 import { Geist_Mono, Manrope } from 'next/font/google';
+import { AntdRegistry } from '@ant-design/nextjs-registry';
 
 import './globals.css';
+import { Providers } from './providers';
 
 const manrope = Manrope({
   variable: '--font-sans',
@@ -14,8 +16,11 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Full-stack Workspace',
-  description: 'Next.js and NestJS monorepo starter',
+  title: {
+    default: 'WORKSPACE / AI',
+    template: '%s | WORKSPACE / AI',
+  },
+  description: '一个专注、清晰的 AI 对话工作区。',
 };
 
 export default function RootLayout({
@@ -24,9 +29,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="zh-CN">
+    <html lang="zh-CN" suppressHydrationWarning>
       <body className={`${manrope.variable} ${geistMono.variable}`}>
-        {children}
+        <AntdRegistry>
+          <Providers>{children}</Providers>
+        </AntdRegistry>
       </body>
     </html>
   );

@@ -14,7 +14,10 @@
     "db:start": "docker compose up -d postgres",
     "db:generate": "pnpm --filter @repo/database db:generate",
     "db:migrate": "pnpm --filter @repo/database db:migrate",
-    "db:studio": "pnpm --filter @repo/database db:studio"
+    "db:studio": "pnpm --filter @repo/database db:studio",
+    "db:test:start": "docker compose up -d --wait postgres-test",
+    "db:test:migrate": "DATABASE_URL='postgresql://postgres:postgres@localhost:5433/app_test?schema=public' pnpm --filter @repo/database exec prisma migrate deploy",
+    "test:api:e2e": "pnpm db:test:migrate && pnpm --filter @repo/api test:e2e"
   },
   "devDependencies": {
     "prettier": "^3.6.2",

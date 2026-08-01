@@ -36,4 +36,12 @@ describe('getApiErrorMessage', () => {
       ),
     ).toBe('请输入有效的邮箱地址。；密码至少需要 8 个字符。');
   });
+
+  it('translates chat message length validation', () => {
+    expect(
+      getApiErrorMessage(
+        createError('message must be shorter than or equal to 4000 characters'),
+      ),
+    ).toBe('消息最多 4000 个字符。');
+  });
 });

@@ -25,6 +25,12 @@ function translateMessage(message: string): string {
   if (message.includes('password must be longer than or equal to 8')) {
     return '密码至少需要 8 个字符。';
   }
+  if (message.includes('message must be longer than or equal to 1')) {
+    return '请输入消息内容。';
+  }
+  if (message.includes('message must be shorter than or equal to 4000')) {
+    return '消息最多 4000 个字符。';
+  }
   if (message.includes('should not exist')) {
     return '请求包含不支持的字段。';
   }

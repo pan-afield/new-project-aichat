@@ -7,7 +7,6 @@ import {
   LogOut,
   Menu,
   MessageSquareText,
-  Settings,
   UserRound,
   X,
 } from 'lucide-react';
@@ -39,8 +38,7 @@ function Navigation({
   onNavigate?: () => void;
 }) {
   const items = [
-    { key: 'chat', href: '/chat', label: '对话', icon: MessageSquareText },
-    { key: 'account', href: '/account', label: '账户', icon: Settings },
+    { key: 'chat', href: '/chat', label: '当前对话', icon: MessageSquareText },
   ] as const;
 
   return (
@@ -85,7 +83,7 @@ function Sidebar({
       </div>
       <div className="flex-1 px-3 py-5">
         <p className="mb-3 px-4 font-mono text-[11px] font-bold text-[var(--muted)]">
-          WORKSPACE
+          CONVERSATIONS
         </p>
         <Navigation active={active} onNavigate={onNavigate} />
       </div>
@@ -96,7 +94,7 @@ function Sidebar({
             className="size-2 rounded-full bg-[var(--success)]"
             aria-hidden="true"
           />
-          账户已连接
+          工作区已连接
         </p>
       </div>
     </div>

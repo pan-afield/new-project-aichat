@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 
-import { ChatView } from '@/features/auth/chat-view';
+import { ChatView } from '@/features/chat/chat-view';
 
 export const metadata: Metadata = {
   title: '工作区',

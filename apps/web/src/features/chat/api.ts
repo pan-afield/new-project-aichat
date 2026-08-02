@@ -1,14 +1,53 @@
 import { apiClient } from '@/lib/api';
 
-import type { SendMessagePayload, SendMessageResponse } from './types';
+import type {
+  ChatMessage,
+  Conversation,
+  ConversationMessagesResponse,
+  ConversationsResponse,
+  CreateConversationPayload,
+  CreateConversationResponse,
+  SendConversationMessagePayload,
+  SendConversationMessageResponse,
+} from './types';
 
-export async function sendMessage(
-  payload: SendMessagePayload,
-): Promise<SendMessageResponse> {
-  const { data } = await apiClient.post<SendMessageResponse>(
-    '/chat/messages',
+export async function createConversation(
+  payload: CreateConversationPayload = {},
+): Promise<Conversation> {
+  const { data } = await apiClient.post<CreateConversationResponse>(
+    '/conversations',
     payload,
   );
+  return data.conversation;
+}
 
-  return data;
+export async function listConversations(): Promise<Conversation[]> {
+  const { data } = await apiClient.get<ConversationsResponse>('/conversations');
+  return data.conversations;
+}
+
+export async function listConversationMessages(
+  conversationId: string,
+): Promise<ChatMessage[]> {
+  const { data } = await apiClient.get<ConversationMessagesResponse>(
+    `/conversations/${conversationId}/messages`,
+  );
+  return data.messages;
+}
+
+export async function sendConversationMessage(
+  conversationId: string,
+  payload: SendConversationMessagePayload,
+): Promise<[ChatMessage, ChatMessage]> {
+  const { data } = await apiClient.post<SendConversationMessageResponse>(
+    `/conversations/${conversationId}/messages`,
+    payload,
+  );
+  return data.messages;
+}
+
+export async function deleteConversation(
+  conversationId: string,
+): Promise<void> {
+  await apiClient.delete(`/conversations/${conversationId}`);
 }

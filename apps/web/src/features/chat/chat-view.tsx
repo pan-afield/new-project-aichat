@@ -1,14 +1,14 @@
 'use client';
 
-import { App, Button, Input, Tooltip } from 'antd';
+import { App, Button, Empty, Input, Spin, Tooltip } from 'antd';
 import {
   Bot,
   MessageSquareText,
   RefreshCcw,
   Send,
-  SquarePen,
   UserRound,
 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -18,22 +18,27 @@ import { AuthGuard } from '@/components/auth/auth-guard';
 import { authKeys } from '@/features/auth/queries';
 import type { AuthUser } from '@/features/auth/types';
 import { getApiErrorMessage, getApiStatus } from '@/lib/api-error';
-import { useQueryClient } from '@tanstack/react-query';
 
-import { useSendMessageMutation } from './queries';
-import type { ChatMessage } from './types';
+import {
+  conversationKeys,
+  useConversationMessagesQuery,
+  useConversationsQuery,
+  useCreateConversationMutation,
+  useDeleteConversationMutation,
+  useSendConversationMessageMutation,
+} from './queries';
+import type { ChatMessage, Conversation } from './types';
 
 const suggestions = [
   '介绍一下你自己',
   '帮我拆解一个学习目标',
   '给我一个今天的开发建议',
 ];
+const emptyMessages: ChatMessage[] = [];
 
-let messageSequence = 0;
-
-function createMessageId(role: ChatMessage['role']): string {
-  messageSequence += 1;
-  return `${role}-${Date.now()}-${messageSequence}`;
+function createConversationTitle(content: string): string {
+  const firstLine = content.split(/\r?\n/, 1)[0].trim();
+  return firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
 }
 
 function EmptyConversation({
@@ -49,7 +54,7 @@ function EmptyConversation({
         <MessageSquareText aria-hidden="true" size={24} />
       </div>
       <p className="mb-5 font-mono text-xs font-bold text-[var(--accent)]">
-        CONVERSATION / 01
+        NEW CONVERSATION
       </p>
       <h1 className="max-w-2xl text-4xl font-semibold leading-[1.08] sm:text-5xl lg:text-6xl">
         {name}，从一个问题开始。
@@ -68,13 +73,7 @@ function EmptyConversation({
   );
 }
 
-function MessageItem({
-  message,
-  onRetry,
-}: {
-  message: ChatMessage;
-  onRetry: (message: ChatMessage) => void;
-}) {
+function MessageItem({ message }: { message: ChatMessage }) {
   const isUser = message.role === 'user';
 
   return (
@@ -104,63 +103,64 @@ function MessageItem({
             isUser
               ? 'bg-[var(--accent)] text-white'
               : 'border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)]'
-          } ${message.status === 'failed' ? 'border border-[var(--danger)]' : ''}`}
+          }`}
         >
-          <p className="break-words whitespace-pre-wrap">{message.content}</p>
+          <p className="whitespace-pre-wrap break-words">{message.content}</p>
         </div>
-        {message.status === 'failed' && (
-          <div className="mt-2 flex items-center justify-end gap-2 text-xs text-[var(--danger)]">
-            <span>{message.error}</span>
-            <Button
-              danger
-              icon={<RefreshCcw size={13} />}
-              onClick={() => onRetry(message)}
-              size="small"
-              type="text"
-            >
-              重新发送
-            </Button>
-          </div>
-        )}
       </div>
     </motion.article>
   );
 }
 
-function PendingReply() {
+function PendingExchange({ content }: { content: string }) {
   return (
-    <motion.div
-      animate={{ opacity: 1, y: 0 }}
-      className="flex gap-3 sm:gap-4"
-      initial={{ opacity: 0, y: 8 }}
-    >
-      <div className="flex size-8 shrink-0 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--surface)]">
-        <Bot aria-hidden="true" size={16} />
-      </div>
-      <div>
-        <p className="mb-2 font-mono text-[10px] font-bold text-[var(--muted)]">
-          WORKSPACE AI
-        </p>
-        <div
-          aria-label="正在等待回复"
-          className="flex h-12 items-center gap-1.5 rounded-[4px] border border-[var(--line)] bg-[var(--surface)] px-5"
-          role="status"
-        >
-          {[0, 1, 2].map((index) => (
-            <motion.i
-              animate={{ opacity: [0.3, 1, 0.3], y: [0, -2, 0] }}
-              className="size-1.5 rounded-full bg-[var(--muted)]"
-              key={index}
-              transition={{
-                delay: index * 0.14,
-                duration: 0.9,
-                repeat: Infinity,
-              }}
-            />
-          ))}
+    <>
+      <div className="flex flex-row-reverse gap-3 opacity-70 sm:gap-4">
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white">
+          <UserRound aria-hidden="true" size={15} />
+        </div>
+        <div className="max-w-[min(42rem,85%)] text-right">
+          <p className="mb-2 font-mono text-[10px] font-bold text-[var(--muted)]">
+            YOU
+          </p>
+          <div className="rounded-[4px] bg-[var(--accent)] px-4 py-3 text-left text-sm leading-7 text-white sm:px-5 sm:text-base">
+            <p className="whitespace-pre-wrap break-words">{content}</p>
+          </div>
         </div>
       </div>
-    </motion.div>
+      <motion.div
+        animate={{ opacity: 1, y: 0 }}
+        className="flex gap-3 sm:gap-4"
+        initial={{ opacity: 0, y: 8 }}
+      >
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--surface)]">
+          <Bot aria-hidden="true" size={16} />
+        </div>
+        <div>
+          <p className="mb-2 font-mono text-[10px] font-bold text-[var(--muted)]">
+            WORKSPACE AI
+          </p>
+          <div
+            aria-label="正在等待回复"
+            className="flex h-12 items-center gap-1.5 rounded-[4px] border border-[var(--line)] bg-[var(--surface)] px-5"
+            role="status"
+          >
+            {[0, 1, 2].map((index) => (
+              <motion.i
+                animate={{ opacity: [0.3, 1, 0.3], y: [0, -2, 0] }}
+                className="size-1.5 rounded-full bg-[var(--muted)]"
+                key={index}
+                transition={{
+                  delay: index * 0.14,
+                  duration: 0.9,
+                  repeat: Infinity,
+                }}
+              />
+            ))}
+          </div>
+        </div>
+      </motion.div>
+    </>
   );
 }
 
@@ -169,61 +169,96 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
   const queryClient = useQueryClient();
   const { message: toast } = App.useApp();
   const reduceMotion = useReducedMotion();
-  const sendMutation = useSendMessageMutation();
+  const conversationsQuery = useConversationsQuery();
+  const createMutation = useCreateConversationMutation();
+  const sendMutation = useSendConversationMessageMutation();
+  const deleteMutation = useDeleteConversationMutation();
+  const [activeConversationId, setActiveConversationId] = useState<
+    string | null
+  >(null);
+  const messagesQuery = useConversationMessagesQuery(activeConversationId);
   const [draft, setDraft] = useState('');
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [pendingContent, setPendingContent] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  const isSending = activeMessageId !== null;
+  const conversations = conversationsQuery.data ?? [];
+  const messages = messagesQuery.data ?? emptyMessages;
+  const isSending = pendingContent !== null;
+  const activeConversation = conversations.find(
+    (conversation) => conversation.id === activeConversationId,
+  );
+
+  useEffect(() => {
+    const error = conversationsQuery.error ?? messagesQuery.error;
+    if (error && getApiStatus(error) === 401) {
+      queryClient.removeQueries({ queryKey: authKeys.all });
+      queryClient.removeQueries({ queryKey: conversationKeys.all });
+      router.replace('/login?next=%2Fchat');
+    }
+  }, [conversationsQuery.error, messagesQuery.error, queryClient, router]);
+
+  useEffect(() => {
+    if (
+      activeConversationId &&
+      messagesQuery.error &&
+      getApiStatus(messagesQuery.error) === 404
+    ) {
+      const unavailableId = activeConversationId;
+      const timer = window.setTimeout(() => {
+        queryClient.setQueryData<Conversation[]>(
+          conversationKeys.list,
+          (current = []) =>
+            current.filter((conversation) => conversation.id !== unavailableId),
+        );
+        queryClient.removeQueries({
+          queryKey: conversationKeys.messages(unavailableId),
+        });
+        setActiveConversationId(null);
+        toast.warning('这个对话已不存在或无法访问。');
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [activeConversationId, messagesQuery.error, queryClient, toast]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({
       behavior: reduceMotion ? 'auto' : 'smooth',
       block: 'end',
     });
-  }, [activeMessageId, messages, reduceMotion]);
+  }, [messages, pendingContent, reduceMotion]);
 
-  const requestReply = async (userMessage: ChatMessage) => {
-    setActiveMessageId(userMessage.id);
-
-    try {
-      const response = await sendMutation.mutateAsync({
-        message: userMessage.content,
-      });
-      setMessages((current) => [
-        ...current,
-        {
-          id: createMessageId('assistant'),
-          role: 'assistant',
-          content: response.reply,
-          status: 'sent',
-        },
-      ]);
-    } catch (error) {
-      if (getApiStatus(error) === 401) {
-        queryClient.removeQueries({ queryKey: authKeys.all });
-        router.replace('/login?next=%2Fchat');
-        return;
-      }
-
-      const errorMessage = getApiErrorMessage(
-        error,
-        '消息发送失败，请稍后重试。',
-      );
-      setMessages((current) =>
-        current.map((item) =>
-          item.id === userMessage.id
-            ? { ...item, status: 'failed', error: errorMessage }
-            : item,
-        ),
-      );
-    } finally {
-      setActiveMessageId(null);
+  const handleRequestError = (
+    error: unknown,
+    fallback: string,
+    unavailableConversationId = activeConversationId,
+  ) => {
+    const status = getApiStatus(error);
+    if (status === 401) {
+      queryClient.removeQueries({ queryKey: authKeys.all });
+      queryClient.removeQueries({ queryKey: conversationKeys.all });
+      router.replace('/login?next=%2Fchat');
+      return;
     }
+    if (status === 404) {
+      if (unavailableConversationId) {
+        queryClient.setQueryData<Conversation[]>(
+          conversationKeys.list,
+          (current = []) =>
+            current.filter(
+              (conversation) => conversation.id !== unavailableConversationId,
+            ),
+        );
+      }
+      setActiveConversationId(null);
+      toast.error('这个对话已不存在或无法访问。');
+      return;
+    }
+    setSendError(getApiErrorMessage(error, fallback));
   };
 
-  const sendDraft = (value = draft) => {
+  const sendDraft = async (value = draft) => {
     const content = value.trim();
     if (!content || isSending) {
       return;
@@ -233,134 +268,231 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
       return;
     }
 
-    const userMessage: ChatMessage = {
-      id: createMessageId('user'),
-      role: 'user',
-      content,
-      status: 'sent',
-    };
-    setMessages((current) => [...current, userMessage]);
-    setDraft('');
-    void requestReply(userMessage);
+    setPendingContent(content);
+    setSendError(null);
+    let conversationId = activeConversationId;
+
+    try {
+      if (!conversationId) {
+        const conversation = await createMutation.mutateAsync({
+          title: createConversationTitle(content),
+        });
+        conversationId = conversation.id;
+      }
+
+      await sendMutation.mutateAsync({
+        conversationId,
+        payload: { message: content },
+      });
+      setActiveConversationId(conversationId);
+      setDraft('');
+    } catch (error) {
+      const status = getApiStatus(error);
+      if (
+        conversationId &&
+        !activeConversationId &&
+        status !== 401 &&
+        status !== 404
+      ) {
+        setActiveConversationId(conversationId);
+      }
+      handleRequestError(error, '消息发送失败，请稍后重试。', conversationId);
+    } finally {
+      setPendingContent(null);
+    }
   };
 
-  const retryMessage = (failedMessage: ChatMessage) => {
+  const selectConversation = (conversationId: string) => {
+    if (isSending || conversationId === activeConversationId) {
+      return;
+    }
+    setActiveConversationId(conversationId);
+    setDraft('');
+    setSendError(null);
+  };
+
+  const startNewConversation = () => {
     if (isSending) {
       return;
     }
-    const retriedMessage = { ...failedMessage, status: 'sent' as const, error: undefined };
-    setMessages((current) =>
-      current.map((item) =>
-        item.id === failedMessage.id ? retriedMessage : item,
-      ),
-    );
-    void requestReply(retriedMessage);
+    setActiveConversationId(null);
+    setDraft('');
+    setSendError(null);
   };
 
-  const clearConversation = () => {
-    if (isSending) {
+  const removeConversation = async (conversationId: string) => {
+    if (deletingId) {
       return;
     }
-    setMessages([]);
-    setDraft('');
+    setDeletingId(conversationId);
+    try {
+      await deleteMutation.mutateAsync(conversationId);
+      if (conversationId === activeConversationId) {
+        const nextConversation = conversations.find(
+          (conversation) => conversation.id !== conversationId,
+        );
+        setActiveConversationId(nextConversation?.id ?? null);
+      }
+      toast.success('对话已删除');
+    } catch (error) {
+      const status = getApiStatus(error);
+      if (status === 404) {
+        queryClient.setQueryData<Conversation[]>(
+          conversationKeys.list,
+          (current = []) =>
+            current.filter(
+              (conversation) => conversation.id !== conversationId,
+            ),
+        );
+        if (conversationId === activeConversationId) {
+          setActiveConversationId(null);
+        }
+        toast.warning('这个对话已经不存在。');
+      } else {
+        handleRequestError(error, '删除对话失败，请稍后重试。');
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const navigation = {
+    activeId: activeConversationId,
+    conversations,
+    deletingId,
+    isLoading: conversationsQuery.isPending,
+    onDelete: removeConversation,
+    onNew: startNewConversation,
+    onSelect: selectConversation,
   };
 
   return (
-    <section className="flex h-[calc(100dvh-5rem)] min-h-[32rem] flex-col overflow-hidden">
-      <header className="flex h-16 shrink-0 items-center justify-between border-b border-[var(--line)] px-5 sm:px-8 lg:px-10">
-        <div>
-          <p className="font-mono text-[10px] font-bold text-[var(--muted)]">
-            ACTIVE THREAD
-          </p>
-          <h1 className="mt-1 text-sm font-bold">当前对话</h1>
+    <AppShell
+      active="chat"
+      conversationNavigation={navigation}
+      conversationTitle={activeConversation?.title}
+      user={user}
+    >
+      <section className="flex h-[calc(100dvh-5rem)] min-h-[32rem] flex-col overflow-hidden">
+        <div className="flex-1 overflow-y-auto px-5 sm:px-8 lg:px-10">
+          {conversationsQuery.isError &&
+          getApiStatus(conversationsQuery.error) !== 401 ? (
+            <div className="flex min-h-full items-center justify-center">
+              <Empty
+                description="暂时无法加载对话"
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+              >
+                <Button onClick={() => void conversationsQuery.refetch()}>
+                  重新加载
+                </Button>
+              </Empty>
+            </div>
+          ) : !activeConversationId ? (
+            <EmptyConversation
+              name={user.name?.trim() || '你好'}
+              onSuggestion={(suggestion) => void sendDraft(suggestion)}
+            />
+          ) : messagesQuery.isPending ? (
+            <div
+              className="flex min-h-full items-center justify-center gap-3 font-mono text-xs text-[var(--muted)]"
+              role="status"
+            >
+              <Spin size="small" />
+              正在加载消息
+            </div>
+          ) : messagesQuery.isError ? null : messages.length === 0 &&
+            !isSending ? (
+            <div className="flex min-h-full items-center justify-center">
+              <Empty
+                description="这个对话还没有消息"
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+              />
+            </div>
+          ) : (
+            <div className="mx-auto w-full max-w-3xl space-y-8 py-10">
+              <AnimatePresence initial={false}>
+                {messages.map((chatMessage) => (
+                  <MessageItem key={chatMessage.id} message={chatMessage} />
+                ))}
+              </AnimatePresence>
+              {pendingContent && <PendingExchange content={pendingContent} />}
+              <div ref={bottomRef} />
+            </div>
+          )}
         </div>
-        <Tooltip title="清空并开始新对话">
-          <Button
-            disabled={messages.length === 0 || isSending}
-            icon={<SquarePen size={17} />}
-            onClick={clearConversation}
+
+        <footer className="shrink-0 border-t border-[var(--line)] bg-[var(--surface)] px-4 py-4 sm:px-8 lg:px-10">
+          <form
+            className="mx-auto w-full max-w-3xl"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void sendDraft();
+            }}
           >
-            <span className="hidden sm:inline">新对话</span>
-          </Button>
-        </Tooltip>
-      </header>
-
-      <div className="flex-1 overflow-y-auto px-5 sm:px-8 lg:px-10">
-        {messages.length === 0 ? (
-          <EmptyConversation
-            name={user.name?.trim() || '你好'}
-            onSuggestion={sendDraft}
-          />
-        ) : (
-          <div className="mx-auto w-full max-w-3xl space-y-8 py-10">
-            <AnimatePresence initial={false}>
-              {messages.map((chatMessage) => (
-                <MessageItem
-                  key={chatMessage.id}
-                  message={chatMessage}
-                  onRetry={retryMessage}
+            {sendError && (
+              <div
+                className="mb-3 flex items-center justify-between gap-3 border-l-2 border-[var(--danger)] bg-[var(--canvas)] px-3 py-2 text-xs text-[var(--danger)]"
+                role="alert"
+              >
+                <span>{sendError}</span>
+                <Button
+                  danger
+                  icon={<RefreshCcw size={13} />}
+                  onClick={() => void sendDraft()}
+                  size="small"
+                  type="text"
+                >
+                  重新发送
+                </Button>
+              </div>
+            )}
+            <div className="flex items-end gap-3">
+              <div className="min-w-0 flex-1">
+                <Input.TextArea
+                  aria-label="消息内容"
+                  autoSize={{ minRows: 1, maxRows: 6 }}
+                  maxLength={4000}
+                  onChange={(event) => {
+                    setDraft(event.target.value);
+                    if (sendError) setSendError(null);
+                  }}
+                  onPressEnter={(event) => {
+                    if (!event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      void sendDraft();
+                    }
+                  }}
+                  placeholder="输入消息..."
+                  value={draft}
                 />
-              ))}
-            </AnimatePresence>
-            {isSending && <PendingReply />}
-            <div ref={bottomRef} />
-          </div>
-        )}
-      </div>
-
-      <footer className="shrink-0 border-t border-[var(--line)] bg-[var(--surface)] px-4 py-4 sm:px-8 lg:px-10">
-        <form
-          className="mx-auto flex w-full max-w-3xl items-end gap-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            sendDraft();
-          }}
-        >
-          <div className="min-w-0 flex-1">
-            <Input.TextArea
-              aria-label="消息内容"
-              autoSize={{ minRows: 1, maxRows: 6 }}
-              maxLength={4000}
-              onChange={(event) => setDraft(event.target.value)}
-              onPressEnter={(event) => {
-                if (!event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  sendDraft();
-                }
-              }}
-              placeholder="输入消息..."
-              value={draft}
-            />
-            <p className="mt-1 text-right font-mono text-[10px] text-[var(--muted)]">
-              {draft.length} / 4000
-            </p>
-          </div>
-          <Tooltip title="发送消息">
-            <Button
-              aria-label="发送消息"
-              className="!size-11 shrink-0"
-              disabled={!draft.trim() || isSending}
-              htmlType="submit"
-              icon={<Send size={18} />}
-              loading={isSending}
-              shape="circle"
-              type="primary"
-            />
-          </Tooltip>
-        </form>
-      </footer>
-    </section>
+                <p className="mt-1 text-right font-mono text-[10px] text-[var(--muted)]">
+                  {draft.length} / 4000
+                </p>
+              </div>
+              <Tooltip title="发送消息">
+                <Button
+                  aria-label="发送消息"
+                  className="!size-11 shrink-0"
+                  disabled={!draft.trim() || isSending}
+                  htmlType="submit"
+                  icon={<Send size={18} />}
+                  loading={isSending}
+                  shape="circle"
+                  type="primary"
+                />
+              </Tooltip>
+            </div>
+          </form>
+        </footer>
+      </section>
+    </AppShell>
   );
 }
 
 export function ChatView() {
   return (
     <AuthGuard nextPath="/chat">
-      {(user) => (
-        <AppShell active="chat" user={user}>
-          <ConversationWorkspace user={user} />
-        </AppShell>
-      )}
+      {(user) => <ConversationWorkspace user={user} />}
     </AuthGuard>
   );
 }

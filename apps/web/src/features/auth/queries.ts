@@ -67,7 +67,7 @@ export function useLogoutMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: logout,
-    onSuccess: () => queryClient.removeQueries({ queryKey: authKeys.all }),
+    onSuccess: () => queryClient.removeQueries(),
   });
 }
 
@@ -75,6 +75,6 @@ export function useDeleteAccountMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (payload: DeleteAccountPayload) => deleteAccount(payload),
-    onSuccess: () => queryClient.removeQueries({ queryKey: authKeys.all }),
+    onSuccess: () => queryClient.removeQueries(),
   });
 }

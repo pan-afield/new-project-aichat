@@ -287,22 +287,169 @@ describe('ChatView', () => {
     expect(screen.getByText('第一段第二段')).toBeInTheDocument();
   });
 
-  it('loads persisted history when a conversation is selected', async () => {
+  it('submits only once when the form fires twice before state updates', async () => {
     useAuthenticatedSession();
     useConversationList([firstConversation]);
-    const persistedMessages = createMessages('历史问题');
+    const persistedMessages = createMessages('只发送一次', '只回复一次');
+    let streamController:
+      ReadableStreamDefaultController<Uint8Array> | undefined;
+    let streamFinished = false;
+    let streamRequestCount = 0;
+    const encoder = new TextEncoder();
     server.use(
       http.get(`${apiUrl}/conversations/${firstConversation.id}/messages`, () =>
-        HttpResponse.json({ messages: persistedMessages }),
+        HttpResponse.json({
+          messages: streamFinished ? persistedMessages : [],
+        }),
+      ),
+      http.post(
+        `${apiUrl}/conversations/${firstConversation.id}/messages/stream`,
+        () => {
+          streamRequestCount += 1;
+          return new HttpResponse(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                streamController = controller;
+              },
+            }),
+            { status: 200 },
+          );
+        },
       ),
     );
     const user = userEvent.setup();
     renderChat();
 
     await user.click(await screen.findByRole('button', { name: '第一段对话' }));
+    const composer = screen.getByRole('textbox', { name: '消息内容' });
+    await user.type(composer, '只发送一次');
+    const form = composer.closest('form');
+    expect(form).not.toBeNull();
+
+    act(() => {
+      form?.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+      form?.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+
+    await waitFor(() => expect(streamRequestCount).toBe(1));
+    expect(composer).toBeDisabled();
+
+    await act(async () => {
+      streamFinished = true;
+      streamController?.enqueue(encoder.encode('只回复一次'));
+      streamController?.close();
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('status', { name: '正在生成回复' }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getAllByText('只发送一次')).toHaveLength(1);
+    expect(screen.getAllByText('只回复一次')).toHaveLength(1);
+    expect(streamRequestCount).toBe(1);
+  });
+
+  it.each([
+    [
+      '跨对话历史检索与总结',
+      '我之前聊过 JWT 吗？',
+      '你之前讨论过 JWT，并重点关注了 Cookie 鉴权。',
+    ],
+    [
+      '没有搜索结果',
+      '我之前聊过 Rust 吗？',
+      '没有找到你之前讨论 Rust 的对话记录。',
+    ],
+  ])(
+    'renders %s as an ordinary persisted assistant reply',
+    async (_, question, reply) => {
+      useAuthenticatedSession();
+      useConversationList([firstConversation]);
+      const previousMessages = createMessages('之前的问题', '之前的回答');
+      const currentMessages = createMessages(question, reply).map(
+        (message) => ({
+          ...message,
+          id: `current-${message.id}`,
+        }),
+      );
+      const persistedMessages = [...previousMessages, ...currentMessages];
+      let messageReadCount = 0;
+      server.use(
+        http.get(
+          `${apiUrl}/conversations/${firstConversation.id}/messages`,
+          () => {
+            messageReadCount += 1;
+            return HttpResponse.json({
+              messages:
+                messageReadCount === 1 ? previousMessages : persistedMessages,
+            });
+          },
+        ),
+        http.post(
+          `${apiUrl}/conversations/${firstConversation.id}/messages/stream`,
+          () => streamResponse([reply.slice(0, 6), reply.slice(6)]),
+        ),
+      );
+      const user = userEvent.setup();
+      const { queryClient } = renderChat();
+
+      await user.click(
+        await screen.findByRole('button', { name: '第一段对话' }),
+      );
+      await screen.findByText('之前的问题');
+      await user.type(
+        screen.getByRole('textbox', { name: '消息内容' }),
+        question,
+      );
+      await user.click(screen.getByRole('button', { name: '发送消息' }));
+
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('status', { name: '正在生成回复' }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(screen.getByText(reply)).toBeInTheDocument();
+      expect(
+        queryClient.getQueryData(
+          conversationKeys.messages(firstConversation.id),
+        ),
+      ).toEqual(persistedMessages);
+    },
+  );
+
+  it('reloads persisted messages from the server after a fresh mount', async () => {
+    useAuthenticatedSession();
+    useConversationList([firstConversation]);
+    const persistedMessages = createMessages('历史问题');
+    let messageReadCount = 0;
+    server.use(
+      http.get(
+        `${apiUrl}/conversations/${firstConversation.id}/messages`,
+        () => {
+          messageReadCount += 1;
+          return HttpResponse.json({ messages: persistedMessages });
+        },
+      ),
+    );
+    const user = userEvent.setup();
+    const firstMount = renderChat();
+
+    await user.click(await screen.findByRole('button', { name: '第一段对话' }));
+    expect(await screen.findByText('历史问题')).toBeInTheDocument();
+    expect(screen.getByText('回复：历史问题')).toBeInTheDocument();
+
+    firstMount.unmount();
+    renderChat();
+    await user.click(await screen.findByRole('button', { name: '第一段对话' }));
 
     expect(await screen.findByText('历史问题')).toBeInTheDocument();
     expect(screen.getByText('回复：历史问题')).toBeInTheDocument();
+    expect(messageReadCount).toBe(2);
   });
 
   it('refetches a saved user message after generation fails without retrying it', async () => {
@@ -355,6 +502,43 @@ describe('ChatView', () => {
     ).toEqual(savedUserMessage);
   });
 
+  it('does not mistake an older identical user message for the failed send', async () => {
+    useAuthenticatedSession();
+    useConversationList([firstConversation]);
+    const previousMessages = createMessages('重复内容', '之前的回复');
+    server.use(
+      http.get(`${apiUrl}/conversations/${firstConversation.id}/messages`, () =>
+        HttpResponse.json({ messages: previousMessages }),
+      ),
+      http.post(
+        `${apiUrl}/conversations/${firstConversation.id}/messages/stream`,
+        () =>
+          HttpResponse.json(
+            {
+              message: 'AI service is temporarily unavailable.',
+              statusCode: 503,
+            },
+            { status: 503 },
+          ),
+      ),
+    );
+    const user = userEvent.setup();
+    renderChat();
+
+    await user.click(await screen.findByRole('button', { name: '第一段对话' }));
+    const composer = screen.getByRole('textbox', { name: '消息内容' });
+    await user.type(composer, '重复内容');
+    await user.click(screen.getByRole('button', { name: '发送消息' }));
+
+    expect(
+      await screen.findByText('消息状态暂时无法确认，请刷新后查看。'),
+    ).toBeInTheDocument();
+    expect(composer).toHaveValue('重复内容');
+    expect(
+      within(screen.getByLabelText('消息列表')).getAllByText('重复内容'),
+    ).toHaveLength(1);
+  });
+
   it('treats a persisted assistant message as success after a transient sync error', async () => {
     useAuthenticatedSession();
     useConversationList([firstConversation]);
@@ -401,7 +585,7 @@ describe('ChatView', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('marks partial assistant text as unsaved when the stream is interrupted', async () => {
+  it('removes unpersisted assistant text when the stream is interrupted', async () => {
     useAuthenticatedSession();
     useConversationList([firstConversation]);
     const savedUserMessage = createMessages('中断消息').slice(0, 1);
@@ -442,14 +626,15 @@ describe('ChatView', () => {
     );
     await user.click(screen.getByRole('button', { name: '发送消息' }));
 
-    const interruptedReply = await screen.findByRole('status', {
-      name: '回复中断',
-    });
-    expect(interruptedReply).toHaveTextContent('未完成回复');
-    expect(interruptedReply).toHaveTextContent('NOT SAVED');
     expect(
-      screen.getByText('回复中断，用户消息已保存；上方未完成的回复不会保留。'),
+      await screen.findByText(
+        '回复中断，用户消息已保存；上方未完成的回复不会保留。',
+      ),
     ).toBeInTheDocument();
+    expect(screen.queryByText('未完成回复')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('status', { name: '正在生成回复' }),
+    ).not.toBeInTheDocument();
     expect(
       queryClient.getQueryData(conversationKeys.messages(firstConversation.id)),
     ).toEqual(savedUserMessage);

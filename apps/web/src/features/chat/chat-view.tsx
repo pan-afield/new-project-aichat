@@ -29,7 +29,7 @@ import {
 } from './queries';
 import type { ChatMessage, Conversation } from './types';
 
-type StreamStatus = 'connecting' | 'streaming' | 'failed' | null;
+type StreamStatus = 'connecting' | 'streaming' | null;
 
 const suggestions = [
   '介绍一下你自己',
@@ -162,9 +162,6 @@ function TransientExchange({
   reply: string;
   status: Exclude<StreamStatus, null>;
 }) {
-  const isFailed = status === 'failed';
-  const showAssistant = status !== 'failed' || Boolean(reply);
-
   return (
     <>
       {content && (
@@ -183,50 +180,39 @@ function TransientExchange({
         </div>
       )}
 
-      {showAssistant && (
-        <motion.div
-          animate={{ opacity: 1, y: 0 }}
-          className="flex gap-3 sm:gap-4"
-          initial={{ opacity: 0, y: 8 }}
-        >
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--surface)]">
-            <Bot aria-hidden="true" size={16} />
+      <motion.div
+        animate={{ opacity: 1, y: 0 }}
+        className="flex gap-3 sm:gap-4"
+        initial={{ opacity: 0, y: 8 }}
+      >
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--surface)]">
+          <Bot aria-hidden="true" size={16} />
+        </div>
+        <div className="max-w-[min(42rem,85%)]">
+          <p className="mb-2 font-mono text-[10px] font-bold text-[var(--muted)]">
+            WORKSPACE AI
+          </p>
+          <div
+            aria-label="正在生成回复"
+            className="min-h-12 rounded-[4px] border border-[var(--line)] bg-[var(--surface)] px-5 py-3 text-sm leading-7 sm:text-base"
+            role="status"
+          >
+            {status === 'connecting' ? (
+              <WaitingDots />
+            ) : (
+              <p className="whitespace-pre-wrap break-words">
+                {reply}
+                <motion.i
+                  animate={{ opacity: [0.25, 1, 0.25] }}
+                  aria-hidden="true"
+                  className="ml-1 inline-block h-4 w-0.5 translate-y-0.5 bg-[var(--accent)]"
+                  transition={{ duration: 0.8, repeat: Infinity }}
+                />
+              </p>
+            )}
           </div>
-          <div className="max-w-[min(42rem,85%)]">
-            <p className="mb-2 font-mono text-[10px] font-bold text-[var(--muted)]">
-              WORKSPACE AI
-            </p>
-            <div
-              aria-label={isFailed ? '回复中断' : '正在生成回复'}
-              className={`min-h-12 rounded-[4px] border bg-[var(--surface)] px-5 py-3 text-sm leading-7 sm:text-base ${
-                isFailed ? 'border-[var(--danger)]' : 'border-[var(--line)]'
-              }`}
-              role="status"
-            >
-              {status === 'connecting' ? (
-                <WaitingDots />
-              ) : (
-                <p className="whitespace-pre-wrap break-words">
-                  {reply}
-                  {status === 'streaming' && (
-                    <motion.i
-                      animate={{ opacity: [0.25, 1, 0.25] }}
-                      aria-hidden="true"
-                      className="ml-1 inline-block h-4 w-0.5 translate-y-0.5 bg-[var(--accent)]"
-                      transition={{ duration: 0.8, repeat: Infinity }}
-                    />
-                  )}
-                </p>
-              )}
-              {isFailed && (
-                <p className="mt-2 border-t border-[var(--line)] pt-2 font-mono text-[10px] font-bold text-[var(--danger)]">
-                  REPLY INTERRUPTED / NOT SAVED
-                </p>
-              )}
-            </div>
-          </div>
-        </motion.div>
-      )}
+        </div>
+      </motion.div>
     </>
   );
 }
@@ -253,14 +239,13 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const activeStreamControllerRef = useRef<AbortController | null>(null);
+  const sendInFlightRef = useRef(false);
 
   const conversations = conversationsQuery.data ?? [];
   const messages = messagesQuery.data ?? emptyMessages;
   const isStreamActive =
     streamStatus === 'connecting' || streamStatus === 'streaming';
-  const hasTransientExchange =
-    pendingContent !== null ||
-    (streamStatus === 'failed' && Boolean(streamingReply));
+  const hasTransientExchange = pendingContent !== null;
   const isComposerLocked =
     isStreamActive ||
     deletingId !== null ||
@@ -369,17 +354,20 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
 
   const sendDraft = async (value = draft) => {
     const content = value.trim();
-    if (!content || isStreamActive || deletingId) return;
+    if (!content || sendInFlightRef.current || isStreamActive || deletingId)
+      return;
     if (content.length > 4000) {
       toast.error('消息最多 4000 个字符。');
       return;
     }
 
+    sendInFlightRef.current = true;
+    const messageBaseline = messages.length;
     setPendingContent(content);
     setStreamingReply('');
     setStreamStatus('connecting');
     setSendError(null);
-    setPendingMessageBaseline(messages.length);
+    setPendingMessageBaseline(messageBaseline);
 
     let conversationId = activeConversationId;
     let receivedReply = '';
@@ -456,13 +444,14 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
       }
       if (!mountedRef.current) return;
 
-      const latestUserMessage = persistedMessages
-        ?.filter((message) => message.role === 'user')
-        .at(-1);
-      const userMessageWasSaved = latestUserMessage?.content === content;
-      const latestUserIndex = persistedMessages?.findLastIndex(
-        (message) => message.role === 'user',
+      const latestUserIndex = persistedMessages?.findIndex(
+        (message, index) =>
+          index >= messageBaseline &&
+          message.role === 'user' &&
+          message.content === content,
       );
+      const userMessageWasSaved =
+        typeof latestUserIndex === 'number' && latestUserIndex >= 0;
       const assistantMessageWasSaved =
         typeof latestUserIndex === 'number' && latestUserIndex >= 0
           ? persistedMessages
@@ -480,8 +469,7 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
         return;
       }
 
-      setPendingContent(null);
-      setStreamStatus('failed');
+      clearTransientExchange();
       if (userMessageWasSaved) {
         setDraft('');
         const errorMessage = getApiErrorMessage(error, '回复生成失败。');
@@ -495,6 +483,7 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
         setSendError('消息状态暂时无法确认，请刷新后查看。');
       }
     } finally {
+      sendInFlightRef.current = false;
       if (activeStreamControllerRef.current === streamController) {
         activeStreamControllerRef.current = null;
       }
@@ -502,7 +491,12 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
   };
 
   const selectConversation = (conversationId: string) => {
-    if (isStreamActive || conversationId === activeConversationId) return;
+    if (
+      sendInFlightRef.current ||
+      isStreamActive ||
+      conversationId === activeConversationId
+    )
+      return;
     setActiveConversationId(conversationId);
     setDraft('');
     setSendError(null);
@@ -510,7 +504,7 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
   };
 
   const startNewConversation = () => {
-    if (isStreamActive) return;
+    if (sendInFlightRef.current || isStreamActive) return;
     setActiveConversationId(null);
     setDraft('');
     setSendError(null);
@@ -518,7 +512,7 @@ function ConversationWorkspace({ user }: { user: AuthUser }) {
   };
 
   const removeConversation = async (conversationId: string) => {
-    if (isStreamActive || deletingId) return;
+    if (sendInFlightRef.current || isStreamActive || deletingId) return;
     setDeletingId(conversationId);
     try {
       await deleteMutation.mutateAsync(conversationId);

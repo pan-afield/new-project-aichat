@@ -11,12 +11,14 @@ import {
   type AiConversationMessage,
   AiProviderService,
 } from '../ai/ai-provider.service';
+import { AiToolsService } from '../ai/ai-tools.service';
 
 @Injectable()
 export class ChatService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly aiProvider: AiProviderService,
+    private readonly aiTools: AiToolsService,
   ) {}
 
   async deleteConversation(
@@ -50,9 +52,10 @@ export class ChatService {
 
     // 2. 读取包含刚才用户消息在内的最近历史。
     const history = await this.loadRecentAiMessages(userId, conversationId);
+    const tools = this.aiTools.createTools(userId);
 
     // 3. 模型调用位于数据库事务之外。
-    const result = this.aiProvider.streamReply(history);
+    const result = await this.aiProvider.streamReply(history, tools);
 
     let reply = '';
 
@@ -101,11 +104,12 @@ export class ChatService {
 
     // 查询最近历史：
     const history = await this.loadRecentAiMessages(userId, conversationId);
+    const tools = this.aiTools.createTools(userId);
 
     // 在任何事务之外调用模型：
     let reply: string;
     try {
-      reply = await this.aiProvider.generateReply(history);
+      reply = await this.aiProvider.generateReply(history, tools);
     } catch {
       throw new ServiceUnavailableException(
         'AI service is temporarily unavailable.',

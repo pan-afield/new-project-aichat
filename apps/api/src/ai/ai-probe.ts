@@ -12,12 +12,15 @@ async function main() {
     throw new Error('AI provider returned an unexpected probe response.');
   }
 
-  const chatReply = await providerService.generateReply([
-    {
-      role: 'user',
-      content: 'Reply with exactly CHAT_OK and nothing else.',
-    },
-  ]);
+  const chatReply = await providerService.generateReply(
+    [
+      {
+        role: 'user',
+        content: 'Reply with exactly CHAT_OK and nothing else.',
+      },
+    ],
+    {},
+  );
 
   console.log(JSON.stringify({ chatReply }, null, 2));
 
@@ -37,6 +40,27 @@ async function main() {
 
   if (streamingResult.chunkCount <= 0) {
     throw new Error('AI provider returned an empty text stream.');
+  }
+
+  const agentStreamingResult = await providerService.streamReply(
+    [
+      {
+        role: 'user',
+        content: 'Reply with exactly AGENT_STREAM_OK and nothing else.',
+      },
+    ],
+    {},
+  );
+  let agentStreamReply = '';
+
+  for await (const textDelta of agentStreamingResult.textStream) {
+    agentStreamReply += textDelta;
+  }
+
+  console.log(JSON.stringify({ agentStreamReply }, null, 2));
+
+  if (agentStreamReply.trim() !== 'AGENT_STREAM_OK') {
+    throw new Error('AI provider returned an unexpected agent stream.');
   }
 }
 

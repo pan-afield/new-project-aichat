@@ -20,5 +20,8 @@ jest.mock('@ai-sdk/openai', () => ({
 
 jest.mock('ai', () => ({
   generateText: jest.fn(),
+  stepCountIs: jest.fn((count: number) => ({ count })),
   streamText: jest.fn(),
+  tool: (definition: unknown) => definition,
+  ToolLoopAgent: jest.fn(),
 }));

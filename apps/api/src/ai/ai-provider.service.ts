@@ -4,9 +4,16 @@ import {
   createOpenAI,
   type OpenAILanguageModelResponsesOptions,
 } from '@ai-sdk/openai';
-import { generateText, streamText } from 'ai';
+import {
+  generateText,
+  stepCountIs,
+  streamText,
+  ToolLoopAgent,
+  type ToolSet,
+} from 'ai';
 
 import { type AiConfig, aiConfigSchema } from './ai.config';
+import { AI_AGENT_INSTRUCTIONS } from './ai-agent.instructions';
 
 export type AiConversationMessage =
   { role: 'user'; content: string } | { role: 'assistant'; content: string };
@@ -36,37 +43,21 @@ export class AiProviderService {
 
   streamReply(
     messages: AiConversationMessage[],
-  ): ReturnType<typeof streamText> {
-    return streamText({
-      model: this.provider.responses(this.modelId),
+    tools: ToolSet,
+  ): ReturnType<ToolLoopAgent<never, ToolSet>['stream']> {
+    return this.createAgent(tools).stream({
       messages,
-      maxOutputTokens: 1024,
       abortSignal: AbortSignal.timeout(60_000),
-      instructions:
-        'You are a helpful AI assistant. Answer the user clearly and concisely.',
-      providerOptions: {
-        openai: {
-          store: false,
-          reasoningEffort: this.reasoningEffort,
-        } satisfies OpenAILanguageModelResponsesOptions,
-      },
     });
   }
 
-  async generateReply(messages: AiConversationMessage[]): Promise<string> {
-    const result = await generateText({
-      model: this.provider.responses(this.modelId),
+  async generateReply(
+    messages: AiConversationMessage[],
+    tools: ToolSet,
+  ): Promise<string> {
+    const result = await this.createAgent(tools).generate({
       messages,
-      maxOutputTokens: 1024,
       abortSignal: AbortSignal.timeout(60_000),
-      instructions:
-        'You are a helpful AI assistant. Answer the user clearly and concisely.',
-      providerOptions: {
-        openai: {
-          store: false,
-          reasoningEffort: this.reasoningEffort,
-        } satisfies OpenAILanguageModelResponsesOptions,
-      },
     });
 
     const reply = result.text.trim();
@@ -115,5 +106,21 @@ export class AiProviderService {
       finishReason: await result.finishReason,
       usage: await result.usage,
     };
+  }
+
+  private createAgent(tools: ToolSet) {
+    return new ToolLoopAgent<never, ToolSet>({
+      model: this.provider.responses(this.modelId),
+      instructions: AI_AGENT_INSTRUCTIONS,
+      tools,
+      stopWhen: stepCountIs(5),
+      maxOutputTokens: 1024,
+      providerOptions: {
+        openai: {
+          store: false,
+          reasoningEffort: this.reasoningEffort,
+        } satisfies OpenAILanguageModelResponsesOptions,
+      },
+    });
   }
 }

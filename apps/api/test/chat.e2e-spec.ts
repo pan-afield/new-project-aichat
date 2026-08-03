@@ -71,7 +71,7 @@ describe('ChatController (e2e)', () => {
   const createStreamResult = (
     chunks: string[],
     streamError?: unknown,
-  ): ReturnType<AiProviderService['streamReply']> =>
+  ): Awaited<ReturnType<AiProviderService['streamReply']>> =>
     ({
       textStream: (async function* () {
         for (const chunk of chunks) {
@@ -82,7 +82,7 @@ describe('ChatController (e2e)', () => {
           throw streamError;
         }
       })(),
-    }) as unknown as ReturnType<AiProviderService['streamReply']>;
+    }) as unknown as Awaited<ReturnType<AiProviderService['streamReply']>>;
 
   const createAgent = (): request.Agent => request.agent(app.getHttpServer());
 
@@ -125,7 +125,7 @@ describe('ChatController (e2e)', () => {
     generateReplyMock.mockReset();
     generateReplyMock.mockResolvedValue('Mock assistant reply');
     streamReplyMock.mockReset();
-    streamReplyMock.mockReturnValue(
+    streamReplyMock.mockResolvedValue(
       createStreamResult(['Mock ', 'streamed ', 'reply']),
     );
     await prisma.user.deleteMany();
@@ -456,9 +456,13 @@ describe('ChatController (e2e)', () => {
       ]);
 
       expect(generateReplyMock).toHaveBeenCalledTimes(1);
-      expect(generateReplyMock).toHaveBeenCalledWith([
-        { role: 'user', content: 'Explain NestJS transactions' },
-      ]);
+      expect(generateReplyMock).toHaveBeenCalledWith(
+        [{ role: 'user', content: 'Explain NestJS transactions' }],
+        expect.objectContaining({
+          searchOwnConversations: expect.any(Object),
+          getOwnConversationMessages: expect.any(Object),
+        }),
+      );
 
       const updatedConversation = await prisma.conversation.findUnique({
         where: { id: conversationId },
@@ -502,16 +506,22 @@ describe('ChatController (e2e)', () => {
         .expect(201);
 
       expect(generateReplyMock).toHaveBeenCalledTimes(1);
-      expect(generateReplyMock).toHaveBeenCalledWith([
-        ...priorMessages.slice(-19).map((message) => ({
-          role:
-            message.role === MessageRole.USER
-              ? ('user' as const)
-              : ('assistant' as const),
-          content: message.content,
-        })),
-        { role: 'user', content: 'latest-question' },
-      ]);
+      expect(generateReplyMock).toHaveBeenCalledWith(
+        [
+          ...priorMessages.slice(-19).map((message) => ({
+            role:
+              message.role === MessageRole.USER
+                ? ('user' as const)
+                : ('assistant' as const),
+            content: message.content,
+          })),
+          { role: 'user', content: 'latest-question' },
+        ],
+        expect.objectContaining({
+          searchOwnConversations: expect.any(Object),
+          getOwnConversationMessages: expect.any(Object),
+        }),
+      );
     });
 
     it.each([
@@ -685,7 +695,7 @@ describe('ChatController (e2e)', () => {
     });
 
     it('streams text chunks and persists the complete reply', async () => {
-      streamReplyMock.mockReturnValueOnce(
+      streamReplyMock.mockResolvedValueOnce(
         createStreamResult(['NestJS ', 'streams ', 'incrementally.']),
       );
       const agent = createAgent();
@@ -708,9 +718,13 @@ describe('ChatController (e2e)', () => {
       expect(response.headers['cache-control']).toBe('no-cache, no-transform');
       expect(response.headers['x-accel-buffering']).toBe('no');
       expect(streamReplyMock).toHaveBeenCalledTimes(1);
-      expect(streamReplyMock).toHaveBeenCalledWith([
-        { role: 'user', content: 'Explain streaming' },
-      ]);
+      expect(streamReplyMock).toHaveBeenCalledWith(
+        [{ role: 'user', content: 'Explain streaming' }],
+        expect.objectContaining({
+          searchOwnConversations: expect.any(Object),
+          getOwnConversationMessages: expect.any(Object),
+        }),
+      );
 
       const storedMessages = await prisma.message.findMany({
         where: { conversationId },
@@ -782,7 +796,7 @@ describe('ChatController (e2e)', () => {
     });
 
     it('keeps only the user message when the provider fails before streaming', async () => {
-      streamReplyMock.mockReturnValueOnce(
+      streamReplyMock.mockResolvedValueOnce(
         createStreamResult([], new Error('Upstream unavailable')),
       );
       const agent = createAgent();
@@ -816,7 +830,7 @@ describe('ChatController (e2e)', () => {
     });
 
     it('does not persist an assistant message for an empty stream', async () => {
-      streamReplyMock.mockReturnValueOnce(createStreamResult([]));
+      streamReplyMock.mockResolvedValueOnce(createStreamResult([]));
       const agent = createAgent();
       await register(agent);
       const conversationResponse = await agent

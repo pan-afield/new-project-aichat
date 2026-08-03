@@ -1,12 +1,23 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateConversationDto } from './dto/create-conversation.dto';
 import { MessageRole } from '@repo/database';
 import { SendMessageDto } from './dto/send-message.dto';
+import {
+  type AiConversationMessage,
+  AiProviderService,
+} from '../ai/ai-provider.service';
 
 @Injectable()
 export class ChatService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly aiProvider: AiProviderService,
+  ) {}
 
   async deleteConversation(
     userId: string,
@@ -24,61 +35,95 @@ export class ChatService {
     }
   }
 
+  async *streamConversationMessage(
+    userId: string,
+    conversationId: string,
+    dto: SendMessageDto,
+  ): AsyncGenerator<string, void, unknown> {
+    // 1. 先持久化用户消息，模型失败时这条消息仍然保留。
+    await this.persistMessage(
+      userId,
+      conversationId,
+      MessageRole.USER,
+      dto.message,
+    );
+
+    // 2. 读取包含刚才用户消息在内的最近历史。
+    const history = await this.loadRecentAiMessages(userId, conversationId);
+
+    // 3. 模型调用位于数据库事务之外。
+    const result = this.aiProvider.streamReply(history);
+
+    let reply = '';
+
+    try {
+      for await (const textDelta of result.textStream) {
+        // 累积完整回复，流结束后需要写入数据库。
+        reply += textDelta;
+
+        // 把当前片段交给 Controller，立即发送给客户端。
+        yield textDelta;
+      }
+    } catch {
+      throw new ServiceUnavailableException(
+        'AI service is temporarily unavailable.',
+      );
+    }
+
+    const assistantReply = reply.trim();
+
+    if (!assistantReply) {
+      throw new ServiceUnavailableException(
+        'AI service returned an empty response.',
+      );
+    }
+
+    await this.persistMessage(
+      userId,
+      conversationId,
+      MessageRole.ASSISTANT,
+      assistantReply,
+    );
+  }
+
   async sendConversationMessage(
     userId: string,
     conversationId: string,
     dto: SendMessageDto,
   ) {
-    return this.prisma.$transaction(async (transaction) => {
-      const ownershipResult = await transaction.conversation.updateMany({
-        where: {
-          id: conversationId,
-          userId,
-        },
-        data: {
-          updatedAt: new Date(),
-        },
-      });
+    // 保存用户消息：
+    const userMessage = await this.persistMessage(
+      userId,
+      conversationId,
+      MessageRole.USER,
+      dto.message,
+    );
 
-      if (ownershipResult.count === 0) {
-        throw new NotFoundException('Conversation not found.');
-      }
+    // 查询最近历史：
+    const history = await this.loadRecentAiMessages(userId, conversationId);
 
-      const userMessage = await transaction.message.create({
-        data: {
-          conversationId,
-          role: MessageRole.USER,
-          content: dto.message,
-        },
-        select: {
-          id: true,
-          role: true,
-          content: true,
-          createdAt: true,
-        },
-      });
+    // 在任何事务之外调用模型：
+    let reply: string;
+    try {
+      reply = await this.aiProvider.generateReply(history);
+    } catch {
+      throw new ServiceUnavailableException(
+        'AI service is temporarily unavailable.',
+      );
+    }
 
-      const temporaryReply = this.createTemporaryReply(dto.message);
+    // 模型成功后保存助手消息：
+    const assistantMessage = await this.persistMessage(
+      userId,
+      conversationId,
+      MessageRole.ASSISTANT,
+      reply,
+    );
 
-      const assistantMessage = await transaction.message.create({
-        data: {
-          conversationId,
-          role: MessageRole.ASSISTANT,
-          content: temporaryReply,
-        },
-        select: {
-          id: true,
-          role: true,
-          content: true,
-          createdAt: true,
-        },
-      });
-
-      return [
-        this.toMessageResponse(userMessage),
-        this.toMessageResponse(assistantMessage),
-      ];
-    });
+    return [
+      this.toMessageResponse(userMessage),
+      this.toMessageResponse(assistantMessage),
+    ];
   }
 
   async listConversations(userId: string) {
@@ -175,7 +220,81 @@ export class ChatService {
     };
   }
 
-  private createTemporaryReply(message: string): string {
-    return `这是临时回复：${message}`;
+  private async persistMessage(
+    userId: string,
+    conversationId: string,
+    role: MessageRole,
+    content: string,
+  ) {
+    return this.prisma.$transaction(async (transaction) => {
+      const ownershipResult = await transaction.conversation.updateMany({
+        where: {
+          id: conversationId,
+          userId,
+        },
+        data: {
+          updatedAt: new Date(),
+        },
+      });
+
+      if (ownershipResult.count === 0) {
+        throw new NotFoundException('Conversation not found.');
+      }
+
+      return transaction.message.create({
+        data: {
+          conversationId,
+          role,
+          content,
+        },
+        select: {
+          id: true,
+          role: true,
+          content: true,
+          createdAt: true,
+        },
+      });
+    });
+  }
+
+  private async loadRecentAiMessages(
+    userId: string,
+    conversationId: string,
+  ): Promise<AiConversationMessage[]> {
+    const conversation = await this.prisma.conversation.findFirst({
+      where: {
+        id: conversationId,
+        userId,
+      },
+      select: {
+        messages: {
+          orderBy: [
+            {
+              createdAt: 'desc',
+            },
+            {
+              id: 'desc',
+            },
+          ],
+          select: {
+            role: true,
+            content: true,
+          },
+          take: 20,
+        },
+      },
+    });
+
+    if (!conversation) {
+      throw new NotFoundException('Conversation not found.');
+    }
+
+    return conversation.messages.reverse().map((message) => ({
+      role:
+        message.role === MessageRole.USER
+          ? ('user' as const)
+          : ('assistant' as const),
+      content: message.content,
+    }));
   }
 }

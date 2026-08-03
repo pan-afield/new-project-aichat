@@ -6,6 +6,7 @@ import * as request from 'supertest';
 import { MessageRole } from '@repo/database';
 
 import { AppModule } from '../src/app.module';
+import { AiProviderService } from '../src/ai/ai-provider.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 
 interface ConversationBody {
@@ -61,6 +62,9 @@ const defaultRegisterPayload: RegisterPayload = {
 describe('ChatController (e2e)', () => {
   let app: INestApplication<Server>;
   let prisma: PrismaService;
+  const generateReplyMock: jest.MockedFunction<
+    AiProviderService['generateReply']
+  > = jest.fn();
 
   const createAgent = (): request.Agent => request.agent(app.getHttpServer());
 
@@ -77,7 +81,10 @@ describe('ChatController (e2e)', () => {
 
     const moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(AiProviderService)
+      .useValue({ generateReply: generateReplyMock })
+      .compile();
 
     app = moduleFixture.createNestApplication<INestApplication<Server>>();
     app.use(cookieParser());
@@ -94,6 +101,8 @@ describe('ChatController (e2e)', () => {
   });
 
   beforeEach(async () => {
+    generateReplyMock.mockReset();
+    generateReplyMock.mockResolvedValue('Mock assistant reply');
     await prisma.user.deleteMany();
   });
 
@@ -368,6 +377,9 @@ describe('ChatController (e2e)', () => {
     });
 
     it('persists the user and assistant messages in one conversation', async () => {
+      generateReplyMock.mockResolvedValueOnce(
+        'AI explains NestJS transactions.',
+      );
       const agent = createAgent();
       await register(agent);
       const conversationResponse = await agent
@@ -396,7 +408,7 @@ describe('ChatController (e2e)', () => {
         { role: 'user', content: 'Explain NestJS transactions' },
         {
           role: 'assistant',
-          content: '这是临时回复：Explain NestJS transactions',
+          content: 'AI explains NestJS transactions.',
         },
       ]);
       expect(body.messages).toHaveLength(2);
@@ -414,8 +426,13 @@ describe('ChatController (e2e)', () => {
         { role: MessageRole.USER, content: 'Explain NestJS transactions' },
         {
           role: MessageRole.ASSISTANT,
-          content: '这是临时回复：Explain NestJS transactions',
+          content: 'AI explains NestJS transactions.',
         },
+      ]);
+
+      expect(generateReplyMock).toHaveBeenCalledTimes(1);
+      expect(generateReplyMock).toHaveBeenCalledWith([
+        { role: 'user', content: 'Explain NestJS transactions' },
       ]);
 
       const updatedConversation = await prisma.conversation.findUnique({
@@ -431,6 +448,84 @@ describe('ChatController (e2e)', () => {
       const historyBody = historyResponse.body as MessageListResponseBody;
       expect(historyBody.messages).toEqual(body.messages);
     });
+
+    it('sends only the most recent 20 messages to the AI in chronological order', async () => {
+      const agent = createAgent();
+      await register(agent);
+      const conversationResponse = await agent
+        .post('/conversations')
+        .send({ title: 'Limited AI context' })
+        .expect(201);
+      const conversationBody =
+        conversationResponse.body as ConversationResponseBody;
+      const conversationId = conversationBody.conversation.id;
+
+      const priorMessages = Array.from({ length: 21 }, (_, index) => ({
+        conversationId,
+        role: index % 2 === 0 ? MessageRole.USER : MessageRole.ASSISTANT,
+        content: `history-${index}`,
+        createdAt: new Date(
+          `2026-01-01T00:00:${String(index).padStart(2, '0')}.000Z`,
+        ),
+      }));
+      await prisma.message.createMany({ data: priorMessages });
+      generateReplyMock.mockResolvedValueOnce('History-aware reply');
+
+      await agent
+        .post(`/conversations/${conversationId}/messages`)
+        .send({ message: 'latest-question' })
+        .expect(201);
+
+      expect(generateReplyMock).toHaveBeenCalledTimes(1);
+      expect(generateReplyMock).toHaveBeenCalledWith([
+        ...priorMessages.slice(-19).map((message) => ({
+          role:
+            message.role === MessageRole.USER
+              ? ('user' as const)
+              : ('assistant' as const),
+          content: message.content,
+        })),
+        { role: 'user', content: 'latest-question' },
+      ]);
+    });
+
+    it.each([
+      ['provider failure', new Error('Upstream unavailable')],
+      ['provider timeout', new DOMException('Timed out', 'TimeoutError')],
+    ])(
+      'returns 503 and keeps only the user message after a %s',
+      async (_scenario, providerError) => {
+        generateReplyMock.mockRejectedValueOnce(providerError);
+        const agent = createAgent();
+        await register(agent);
+        const conversationResponse = await agent
+          .post('/conversations')
+          .send({ title: 'Recoverable AI failure' })
+          .expect(201);
+        const conversationBody =
+          conversationResponse.body as ConversationResponseBody;
+        const conversationId = conversationBody.conversation.id;
+
+        const response = await agent
+          .post(`/conversations/${conversationId}/messages`)
+          .send({ message: 'Keep this user message' })
+          .expect(503);
+        const body = response.body as ErrorResponseBody;
+
+        expect(body.message).toBe('AI service is temporarily unavailable.');
+        const storedMessages = await prisma.message.findMany({
+          where: { conversationId },
+        });
+        expect(
+          storedMessages.map(({ role, content }) => ({ role, content })),
+        ).toEqual([
+          {
+            role: MessageRole.USER,
+            content: 'Keep this user message',
+          },
+        ]);
+      },
+    );
 
     it.each([
       {

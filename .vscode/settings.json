@@ -1,3 +1,4 @@
 {
-  "js/ts.tsdk.path": "apps/api/node_modules/typescript/lib"
+  "js/ts.tsdk.path": "apps/api/node_modules/typescript/lib",
+  "commentTranslate.hover.enabled": false
 }

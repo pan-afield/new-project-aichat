@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   Post,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 
@@ -15,6 +16,7 @@ import { type AuthenticatedUser, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ChatService } from './chat.service';
 import { CreateConversationDto } from './dto/create-conversation.dto';
 import { SendMessageDto } from './dto/send-message.dto';
+import type { Response } from 'express';
 
 @Controller('conversations')
 @UseGuards(JwtAuthGuard)
@@ -66,6 +68,39 @@ export class ConversationsController {
       dto,
     );
     return { messages };
+  }
+
+  @Post(':id/messages/stream')
+  async streamMessage(
+    @CurrentUser() currentUser: AuthenticatedUser,
+    @Param('id') conversationId: string,
+    @Body() dto: SendMessageDto,
+    @Res() response: Response,
+  ): Promise<void> {
+    const stream = this.chatService.streamConversationMessage(
+      currentUser.id,
+      conversationId,
+      dto,
+    );
+
+    response.status(HttpStatus.OK);
+    response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    response.setHeader('Cache-Control', 'no-cache, no-transform');
+    response.setHeader('X-Accel-Buffering', 'no');
+
+    try {
+      for await (const textDelta of stream) {
+        response.write(textDelta);
+      }
+
+      response.end();
+    } catch (error) {
+      if (!response.headersSent) {
+        throw error;
+      }
+
+      response.destroy(error instanceof Error ? error : undefined);
+    }
   }
 
   @Delete(':id')

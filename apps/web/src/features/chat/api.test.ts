@@ -13,7 +13,7 @@ import {
 } from './api';
 import type { ChatMessage, Conversation } from './types';
 
-const apiUrl = 'http://localhost:3001';
+const apiUrl = '/api';
 const conversation: Conversation = {
   id: 'cm123opaque',
   title: 'NestJS 学习',

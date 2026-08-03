@@ -14,7 +14,7 @@ import { ChatView } from './chat-view';
 import { conversationKeys } from './queries';
 import type { ChatMessage, Conversation } from './types';
 
-const apiUrl = 'http://localhost:3001';
+const apiUrl = '/api';
 const replace = vi.fn();
 const push = vi.fn();
 const currentUser: AuthUser = {

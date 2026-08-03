@@ -16,7 +16,7 @@ import {
 } from './queries';
 import type { AuthUser } from './types';
 
-const apiUrl = 'http://localhost:3001';
+const apiUrl = '/api';
 const user: AuthUser = {
   id: 'user-1',
   email: 'learner@example.com',
@@ -57,7 +57,9 @@ describe('auth queries', () => {
       ),
     );
     const { queryClient, Wrapper } = createHarness();
-    const loginHook = renderHook(() => useLoginMutation(), { wrapper: Wrapper });
+    const loginHook = renderHook(() => useLoginMutation(), {
+      wrapper: Wrapper,
+    });
     const updateHook = renderHook(() => useUpdateProfileMutation(), {
       wrapper: Wrapper,
     });
@@ -82,16 +84,20 @@ describe('auth queries', () => {
   ])('clears the session cache after $action', async ({ method }) => {
     server.use(
       method === 'post'
-        ? http.post(`${apiUrl}/auth/logout`, () =>
-            new HttpResponse(null, { status: 204 }),
+        ? http.post(
+            `${apiUrl}/auth/logout`,
+            () => new HttpResponse(null, { status: 204 }),
           )
-        : http.delete(`${apiUrl}/auth/me`, () =>
-            new HttpResponse(null, { status: 204 }),
+        : http.delete(
+            `${apiUrl}/auth/me`,
+            () => new HttpResponse(null, { status: 204 }),
           ),
     );
     const { queryClient, Wrapper } = createHarness();
     queryClient.setQueryData(authKeys.me, user);
-    const logoutHook = renderHook(() => useLogoutMutation(), { wrapper: Wrapper });
+    const logoutHook = renderHook(() => useLogoutMutation(), {
+      wrapper: Wrapper,
+    });
     const deleteHook = renderHook(() => useDeleteAccountMutation(), {
       wrapper: Wrapper,
     });

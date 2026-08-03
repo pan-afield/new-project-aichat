@@ -38,6 +38,9 @@ pnpm dev
 
 默认地址：前端 `http://localhost:3000`，API `http://localhost:3001`。
 
+浏览器默认请求前端同源的 `/api/*`，Next.js 会根据 `API_ORIGIN` 将请求
+转发到后端。本地默认转发至 `http://localhost:3001`。
+
 环境变量放在根目录 `.env`，可参考 `.env.example`。
 
 ## 数据库操作
@@ -84,3 +87,37 @@ pnpm --filter @repo/web <script>
 pnpm --filter @repo/api <script>
 pnpm --filter @repo/database <script>
 ```
+
+## Vercel + Railway 部署
+
+项目使用同源 API 代理，使 Vercel 默认域名下的认证 Cookie 可以用于
+Railway 后端，无需将 Cookie 设置为跨站模式。
+
+Railway 配置：
+
+```env
+NODE_ENV=production
+WEB_ORIGIN=https://<vercel-project>.vercel.app
+```
+
+同时配置 `DATABASE_URL`、JWT 和 AI 服务相关的生产环境变量。
+
+Railway 服务命令：
+
+```text
+Build Command: pnpm turbo run build --filter=@repo/api
+Pre-deploy Command: pnpm db:deploy
+Start Command: pnpm --filter @repo/api start
+```
+
+Vercel 配置：
+
+```env
+API_ORIGIN=https://<railway-service>.up.railway.app
+```
+
+Vercel 项目的 Root Directory 设置为 `apps/web`。
+
+部署后浏览器只访问 `https://<vercel-project>.vercel.app/api/*`，Vercel
+Rewrite 会将请求转发到 Railway。发布后需要实际验证登录 Cookie、注销和
+AI 文本流，确认代理没有缓冲流式响应。

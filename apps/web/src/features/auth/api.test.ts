@@ -15,7 +15,7 @@ import {
 } from './api';
 import type { AuthUser } from './types';
 
-const apiUrl = 'http://localhost:3001';
+const apiUrl = '/api';
 const user: AuthUser = {
   id: 'user-1',
   email: 'learner@example.com',
@@ -85,11 +85,14 @@ describe('auth api', () => {
         });
         return HttpResponse.json({ user });
       }),
-      http.post(`${apiUrl}/auth/logout`, () =>
-        new HttpResponse(null, { status: 204 }),
+      http.post(
+        `${apiUrl}/auth/logout`,
+        () => new HttpResponse(null, { status: 204 }),
       ),
       http.delete(`${apiUrl}/auth/me`, async ({ request }) => {
-        expect(await request.json()).toEqual({ currentPassword: 'password123' });
+        expect(await request.json()).toEqual({
+          currentPassword: 'password123',
+        });
         return new HttpResponse(null, { status: 204 });
       }),
     );

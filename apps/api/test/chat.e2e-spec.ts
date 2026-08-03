@@ -4,9 +4,11 @@ import * as cookieParser from 'cookie-parser';
 import type { Server } from 'node:http';
 import * as request from 'supertest';
 import { MessageRole } from '@repo/database';
+import type { ToolSet } from 'ai';
 
 import { AppModule } from '../src/app.module';
 import { AiProviderService } from '../src/ai/ai-provider.service';
+import { ChatService } from '../src/chat/chat.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 
 interface ConversationBody {
@@ -74,17 +76,28 @@ describe('ChatController (e2e)', () => {
   ): Awaited<ReturnType<AiProviderService['streamReply']>> =>
     ({
       textStream: (async function* () {
+        await Promise.resolve();
+
         for (const chunk of chunks) {
           yield chunk;
         }
 
         if (streamError) {
-          throw streamError;
+          throw streamError instanceof Error
+            ? streamError
+            : new Error('Mock stream failed.');
         }
       })(),
     }) as unknown as Awaited<ReturnType<AiProviderService['streamReply']>>;
 
   const createAgent = (): request.Agent => request.agent(app.getHttpServer());
+
+  const expectHistoryTools = (tools: ToolSet | undefined): void => {
+    expect(Object.keys(tools ?? {}).sort()).toEqual([
+      'getOwnConversationMessages',
+      'searchOwnConversations',
+    ]);
+  };
 
   const register = (
     agent: request.Agent,
@@ -456,13 +469,10 @@ describe('ChatController (e2e)', () => {
       ]);
 
       expect(generateReplyMock).toHaveBeenCalledTimes(1);
-      expect(generateReplyMock).toHaveBeenCalledWith(
-        [{ role: 'user', content: 'Explain NestJS transactions' }],
-        expect.objectContaining({
-          searchOwnConversations: expect.any(Object),
-          getOwnConversationMessages: expect.any(Object),
-        }),
-      );
+      expect(generateReplyMock.mock.calls[0]?.[0]).toEqual([
+        { role: 'user', content: 'Explain NestJS transactions' },
+      ]);
+      expectHistoryTools(generateReplyMock.mock.calls[0]?.[1]);
 
       const updatedConversation = await prisma.conversation.findUnique({
         where: { id: conversationId },
@@ -506,22 +516,17 @@ describe('ChatController (e2e)', () => {
         .expect(201);
 
       expect(generateReplyMock).toHaveBeenCalledTimes(1);
-      expect(generateReplyMock).toHaveBeenCalledWith(
-        [
-          ...priorMessages.slice(-19).map((message) => ({
-            role:
-              message.role === MessageRole.USER
-                ? ('user' as const)
-                : ('assistant' as const),
-            content: message.content,
-          })),
-          { role: 'user', content: 'latest-question' },
-        ],
-        expect.objectContaining({
-          searchOwnConversations: expect.any(Object),
-          getOwnConversationMessages: expect.any(Object),
-        }),
-      );
+      expect(generateReplyMock.mock.calls[0]?.[0]).toEqual([
+        ...priorMessages.slice(-19).map((message) => ({
+          role:
+            message.role === MessageRole.USER
+              ? ('user' as const)
+              : ('assistant' as const),
+          content: message.content,
+        })),
+        { role: 'user', content: 'latest-question' },
+      ]);
+      expectHistoryTools(generateReplyMock.mock.calls[0]?.[1]);
     });
 
     it.each([
@@ -718,13 +723,10 @@ describe('ChatController (e2e)', () => {
       expect(response.headers['cache-control']).toBe('no-cache, no-transform');
       expect(response.headers['x-accel-buffering']).toBe('no');
       expect(streamReplyMock).toHaveBeenCalledTimes(1);
-      expect(streamReplyMock).toHaveBeenCalledWith(
-        [{ role: 'user', content: 'Explain streaming' }],
-        expect.objectContaining({
-          searchOwnConversations: expect.any(Object),
-          getOwnConversationMessages: expect.any(Object),
-        }),
-      );
+      expect(streamReplyMock.mock.calls[0]?.[0]).toEqual([
+        { role: 'user', content: 'Explain streaming' },
+      ]);
+      expectHistoryTools(streamReplyMock.mock.calls[0]?.[1]);
 
       const storedMessages = await prisma.message.findMany({
         where: { conversationId },
@@ -825,6 +827,52 @@ describe('ChatController (e2e)', () => {
         {
           role: MessageRole.USER,
           content: 'Keep this streamed question',
+        },
+      ]);
+    });
+
+    it('does not persist partial assistant text when streaming fails', async () => {
+      streamReplyMock.mockResolvedValueOnce(
+        createStreamResult(
+          ['Partial ', 'assistant text'],
+          new Error('Stream interrupted'),
+        ),
+      );
+      const agent = createAgent();
+      const registration = await register(agent);
+      const registeredBody = registration.body as UserResponseBody;
+      const conversationResponse = await agent
+        .post('/conversations')
+        .send({ title: 'Interrupted stream' })
+        .expect(201);
+      const conversationBody =
+        conversationResponse.body as ConversationResponseBody;
+      const conversationId = conversationBody.conversation.id;
+      const chatService = app.get(ChatService);
+      const receivedChunks: string[] = [];
+
+      await expect(
+        (async () => {
+          for await (const chunk of chatService.streamConversationMessage(
+            registeredBody.user.id,
+            conversationId,
+            { message: 'Keep only this user message' },
+          )) {
+            receivedChunks.push(chunk);
+          }
+        })(),
+      ).rejects.toMatchObject({ status: 503 });
+
+      expect(receivedChunks).toEqual(['Partial ', 'assistant text']);
+      const storedMessages = await prisma.message.findMany({
+        where: { conversationId },
+      });
+      expect(
+        storedMessages.map(({ role, content }) => ({ role, content })),
+      ).toEqual([
+        {
+          role: MessageRole.USER,
+          content: 'Keep only this user message',
         },
       ]);
     });

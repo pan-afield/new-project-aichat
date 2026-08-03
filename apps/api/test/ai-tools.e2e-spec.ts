@@ -169,6 +169,25 @@ describe('AiToolsService (e2e)', () => {
     expect(result.conversations[0]).not.toHaveProperty('userId');
   });
 
+  it('returns an empty search result without exposing another user matches', async () => {
+    const user = await createUser('empty-search-owner@example.com');
+    const otherUser = await createUser('empty-search-other@example.com');
+    await prisma.conversation.create({
+      data: {
+        userId: otherUser.id,
+        title: 'Confidential launch plan',
+      },
+    });
+
+    const result = await executeTool<SearchResult>(
+      user.id,
+      'searchOwnConversations',
+      { query: 'launch', limit: 10 },
+    );
+
+    expect(result).toEqual({ conversations: [] });
+  });
+
   it('paginates messages with a stable cursor and chronological page order', async () => {
     const user = await createUser('pagination-owner@example.com');
     const conversation = await prisma.conversation.create({

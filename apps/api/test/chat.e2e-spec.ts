@@ -65,6 +65,24 @@ describe('ChatController (e2e)', () => {
   const generateReplyMock: jest.MockedFunction<
     AiProviderService['generateReply']
   > = jest.fn();
+  const streamReplyMock: jest.MockedFunction<AiProviderService['streamReply']> =
+    jest.fn();
+
+  const createStreamResult = (
+    chunks: string[],
+    streamError?: unknown,
+  ): ReturnType<AiProviderService['streamReply']> =>
+    ({
+      textStream: (async function* () {
+        for (const chunk of chunks) {
+          yield chunk;
+        }
+
+        if (streamError) {
+          throw streamError;
+        }
+      })(),
+    }) as unknown as ReturnType<AiProviderService['streamReply']>;
 
   const createAgent = (): request.Agent => request.agent(app.getHttpServer());
 
@@ -83,7 +101,10 @@ describe('ChatController (e2e)', () => {
       imports: [AppModule],
     })
       .overrideProvider(AiProviderService)
-      .useValue({ generateReply: generateReplyMock })
+      .useValue({
+        generateReply: generateReplyMock,
+        streamReply: streamReplyMock,
+      })
       .compile();
 
     app = moduleFixture.createNestApplication<INestApplication<Server>>();
@@ -103,6 +124,10 @@ describe('ChatController (e2e)', () => {
   beforeEach(async () => {
     generateReplyMock.mockReset();
     generateReplyMock.mockResolvedValue('Mock assistant reply');
+    streamReplyMock.mockReset();
+    streamReplyMock.mockReturnValue(
+      createStreamResult(['Mock ', 'streamed ', 'reply']),
+    );
     await prisma.user.deleteMany();
   });
 
@@ -643,6 +668,182 @@ describe('ChatController (e2e)', () => {
       expect(
         body.conversations.map((conversation) => conversation.title),
       ).toEqual(['Active conversation', 'Previously newer conversation']);
+    });
+  });
+
+  describe('POST /conversations/:id/messages/stream', () => {
+    it('rejects unauthenticated requests before DTO validation', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/conversations/missing-conversation/messages/stream')
+        .send({ message: '   ' })
+        .expect(401);
+
+      const body = response.body as ErrorResponseBody;
+      expect(body.message).toBe('Authentication required.');
+      expect(streamReplyMock).not.toHaveBeenCalled();
+      await expect(prisma.message.count()).resolves.toBe(0);
+    });
+
+    it('streams text chunks and persists the complete reply', async () => {
+      streamReplyMock.mockReturnValueOnce(
+        createStreamResult(['NestJS ', 'streams ', 'incrementally.']),
+      );
+      const agent = createAgent();
+      await register(agent);
+      const conversationResponse = await agent
+        .post('/conversations')
+        .send({ title: 'Streaming response' })
+        .expect(201);
+      const conversationBody =
+        conversationResponse.body as ConversationResponseBody;
+      const conversationId = conversationBody.conversation.id;
+
+      const response = await agent
+        .post(`/conversations/${conversationId}/messages/stream`)
+        .send({ message: '  Explain streaming  ' })
+        .expect('Content-Type', /text\/plain/)
+        .expect(200);
+
+      expect(response.text).toBe('NestJS streams incrementally.');
+      expect(response.headers['cache-control']).toBe('no-cache, no-transform');
+      expect(response.headers['x-accel-buffering']).toBe('no');
+      expect(streamReplyMock).toHaveBeenCalledTimes(1);
+      expect(streamReplyMock).toHaveBeenCalledWith([
+        { role: 'user', content: 'Explain streaming' },
+      ]);
+
+      const storedMessages = await prisma.message.findMany({
+        where: { conversationId },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+      expect(
+        storedMessages.map(({ role, content }) => ({ role, content })),
+      ).toEqual([
+        { role: MessageRole.USER, content: 'Explain streaming' },
+        {
+          role: MessageRole.ASSISTANT,
+          content: 'NestJS streams incrementally.',
+        },
+      ]);
+    });
+
+    it('rejects invalid input without writing messages', async () => {
+      const agent = createAgent();
+      await register(agent);
+      const conversationResponse = await agent
+        .post('/conversations')
+        .send({})
+        .expect(201);
+      const conversationBody =
+        conversationResponse.body as ConversationResponseBody;
+
+      const response = await agent
+        .post(
+          `/conversations/${conversationBody.conversation.id}/messages/stream`,
+        )
+        .send({ message: '   ' })
+        .expect(400);
+      const body = response.body as ErrorResponseBody;
+
+      expect(body.statusCode).toBe(400);
+      expect(streamReplyMock).not.toHaveBeenCalled();
+      await expect(prisma.message.count()).resolves.toBe(0);
+    });
+
+    it('returns 404 without exposing another user conversation', async () => {
+      const agent = createAgent();
+      await register(agent);
+
+      const ownerAgent = createAgent();
+      await register(ownerAgent, {
+        email: 'stream-owner@example.com',
+        password: 'password456',
+        name: 'Stream Owner',
+      });
+      const conversationResponse = await ownerAgent
+        .post('/conversations')
+        .send({ title: 'Private stream' })
+        .expect(201);
+      const conversationBody =
+        conversationResponse.body as ConversationResponseBody;
+      const conversationId = conversationBody.conversation.id;
+
+      const response = await agent
+        .post(`/conversations/${conversationId}/messages/stream`)
+        .send({ message: 'Read another user conversation' })
+        .expect(404);
+      const body = response.body as ErrorResponseBody;
+
+      expect(body.message).toBe('Conversation not found.');
+      expect(streamReplyMock).not.toHaveBeenCalled();
+      await expect(
+        prisma.message.count({ where: { conversationId } }),
+      ).resolves.toBe(0);
+    });
+
+    it('keeps only the user message when the provider fails before streaming', async () => {
+      streamReplyMock.mockReturnValueOnce(
+        createStreamResult([], new Error('Upstream unavailable')),
+      );
+      const agent = createAgent();
+      await register(agent);
+      const conversationResponse = await agent
+        .post('/conversations')
+        .send({ title: 'Failed stream' })
+        .expect(201);
+      const conversationBody =
+        conversationResponse.body as ConversationResponseBody;
+      const conversationId = conversationBody.conversation.id;
+
+      const response = await agent
+        .post(`/conversations/${conversationId}/messages/stream`)
+        .send({ message: 'Keep this streamed question' })
+        .expect(503);
+      const body = response.body as ErrorResponseBody;
+
+      expect(body.message).toBe('AI service is temporarily unavailable.');
+      const storedMessages = await prisma.message.findMany({
+        where: { conversationId },
+      });
+      expect(
+        storedMessages.map(({ role, content }) => ({ role, content })),
+      ).toEqual([
+        {
+          role: MessageRole.USER,
+          content: 'Keep this streamed question',
+        },
+      ]);
+    });
+
+    it('does not persist an assistant message for an empty stream', async () => {
+      streamReplyMock.mockReturnValueOnce(createStreamResult([]));
+      const agent = createAgent();
+      await register(agent);
+      const conversationResponse = await agent
+        .post('/conversations')
+        .send({ title: 'Empty stream' })
+        .expect(201);
+      const conversationBody =
+        conversationResponse.body as ConversationResponseBody;
+      const conversationId = conversationBody.conversation.id;
+
+      const response = await agent
+        .post(`/conversations/${conversationId}/messages/stream`)
+        .send({ message: 'Do not fake a reply' })
+        .expect(503);
+      const body = response.body as ErrorResponseBody;
+
+      expect(body.message).toBe('AI service returned an empty response.');
+      await expect(
+        prisma.message.count({
+          where: { conversationId, role: MessageRole.ASSISTANT },
+        }),
+      ).resolves.toBe(0);
+      await expect(
+        prisma.message.count({
+          where: { conversationId, role: MessageRole.USER },
+        }),
+      ).resolves.toBe(1);
     });
   });
 

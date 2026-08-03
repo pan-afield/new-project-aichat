@@ -2,6 +2,17 @@ import axios from 'axios';
 
 import type { ApiErrorBody } from '@/features/auth/types';
 
+export class ApiResponseError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly body?: ApiErrorBody,
+  ) {
+    super(message);
+    this.name = 'ApiResponseError';
+  }
+}
+
 const errorTranslations: Record<string, string> = {
   'Email is already registered.': '该邮箱已注册，请直接登录。',
   'Invalid email or password.': '邮箱或密码不正确。',
@@ -12,6 +23,8 @@ const errorTranslations: Record<string, string> = {
   'Current password is incorrect.': '当前密码不正确。',
   'New password must be different from current password.':
     '新密码不能与当前密码相同。',
+  'AI service is temporarily unavailable.': 'AI 服务暂时不可用，请稍后再试。',
+  'AI service returned an empty response.': 'AI 暂未返回有效内容。',
 };
 
 function translateMessage(message: string): string {
@@ -42,6 +55,17 @@ export function getApiErrorMessage(
   error: unknown,
   fallback = '请求未完成，请稍后重试。',
 ): string {
+  if (error instanceof ApiResponseError) {
+    const responseMessage = error.body?.message;
+    if (Array.isArray(responseMessage)) {
+      return responseMessage.map(translateMessage).join('；');
+    }
+    if (typeof responseMessage === 'string') {
+      return translateMessage(responseMessage);
+    }
+    return error.message || fallback;
+  }
+
   if (!axios.isAxiosError<ApiErrorBody>(error)) {
     return fallback;
   }
@@ -64,5 +88,8 @@ export function getApiErrorMessage(
 }
 
 export function getApiStatus(error: unknown): number | undefined {
+  if (error instanceof ApiResponseError) {
+    return error.status;
+  }
   return axios.isAxiosError(error) ? error.response?.status : undefined;
 }

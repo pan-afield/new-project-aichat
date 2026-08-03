@@ -27,6 +27,7 @@ interface ConversationNavigation {
   activeId: string | null;
   conversations: Conversation[];
   deletingId?: string | null;
+  isInteractionLocked?: boolean;
   isLoading?: boolean;
   onDelete: (conversationId: string) => Promise<void>;
   onNew: () => void;
@@ -78,6 +79,7 @@ function ConversationList({
     <>
       <Button
         className="!mb-4 !h-11 !w-full !justify-start"
+        disabled={navigation.isInteractionLocked}
         icon={<Plus size={17} />}
         onClick={() => {
           navigation.onNew();
@@ -117,13 +119,14 @@ function ConversationList({
                 >
                   <button
                     aria-current={selected ? 'page' : undefined}
-                    className={`min-w-0 flex-1 px-3 py-3 text-left text-sm font-semibold ${
+                    className={`min-w-0 flex-1 px-3 py-3 text-left text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${
                       selected ? 'text-[var(--ink)]' : 'text-[var(--muted)]'
                     }`}
                     onClick={() => {
                       navigation.onSelect(conversation.id);
                       onNavigate?.();
                     }}
+                    disabled={navigation.isInteractionLocked}
                     type="button"
                   >
                     <span className="block truncate">
@@ -133,7 +136,7 @@ function ConversationList({
                   <Button
                     aria-label={`删除对话：${conversation.title || '未命名对话'}`}
                     className="!mr-1 shrink-0 opacity-100 sm:opacity-0 sm:focus:opacity-100 sm:group-hover:opacity-100"
-                    disabled={isDeleting}
+                    disabled={isDeleting || navigation.isInteractionLocked}
                     icon={
                       isDeleting ? (
                         <LoaderCircle className="animate-spin" size={15} />
@@ -160,6 +163,7 @@ function ConversationList({
                         </Button>
                         <Button
                           danger
+                          disabled={navigation.isInteractionLocked}
                           loading={isDeleting}
                           onClick={() => void onDeleteConfirm(conversation.id)}
                           size="small"

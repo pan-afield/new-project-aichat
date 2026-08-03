@@ -7,14 +7,8 @@ import {
   deleteConversation,
   listConversationMessages,
   listConversations,
-  sendConversationMessage,
 } from './api';
-import type {
-  ChatMessage,
-  Conversation,
-  CreateConversationPayload,
-  SendConversationMessagePayload,
-} from './types';
+import type { Conversation, CreateConversationPayload } from './types';
 
 export const conversationKeys = {
   all: ['conversations'] as const,
@@ -52,34 +46,6 @@ export function useCreateConversationMutation() {
           ...current.filter((item) => item.id !== conversation.id),
         ],
       );
-    },
-  });
-}
-
-export function useSendConversationMessageMutation() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      conversationId,
-      payload,
-    }: {
-      conversationId: string;
-      payload: SendConversationMessagePayload;
-    }) => sendConversationMessage(conversationId, payload),
-    onSuccess: async (messages, variables) => {
-      await queryClient.cancelQueries({
-        queryKey: conversationKeys.messages(variables.conversationId),
-      });
-      queryClient.setQueryData<ChatMessage[]>(
-        conversationKeys.messages(variables.conversationId),
-        (current = []) => [
-          ...current,
-          ...messages.filter(
-            (message) => !current.some((item) => item.id === message.id),
-          ),
-        ],
-      );
-      void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
     },
   });
 }

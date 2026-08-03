@@ -33,7 +33,3 @@ export interface ConversationMessagesResponse {
 export interface SendConversationMessagePayload {
   message: string;
 }
-
-export interface SendConversationMessageResponse {
-  messages: [ChatMessage, ChatMessage];
-}
